@@ -127,6 +127,24 @@ export const DownloadsLine = () => (
   </Svg>
 );
 
+/** Settings → Aparência: a screen layout (banner and cards). */
+export const AppearanceLine = () => (
+  <Svg>
+    <rect x="3.5" y="4" width="17" height="16" rx="2.5" />
+    <path d="M3.5 9.5h17" />
+    <rect x="6.5" y="12.5" width="4" height="4.5" rx="1" />
+    <rect x="13.5" y="12.5" width="4" height="4.5" rx="1" />
+  </Svg>
+);
+
+/** Settings → Integrações: two linked rings. */
+export const LinkLine = () => (
+  <Svg>
+    <path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1 1" />
+    <path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1-1" />
+  </Svg>
+);
+
 export const PendingLine = () => (
   <Svg>
     <circle cx="12" cy="12" r="8.5" />

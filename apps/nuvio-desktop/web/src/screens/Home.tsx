@@ -134,7 +134,7 @@ export function Home({ onOpen, onResume, onOpenEntry, onOpenFolder }: Props) {
 
   return (
     <div className="home">
-      {view?.heroEnabled && view.heroSources.length > 0 && (hero ? <HeroCarousel items={hero} onOpen={onOpen} /> : <div className="hero hero-placeholder" aria-hidden />)}
+      {view?.heroEnabled && view.heroSources.length > 0 && (hero ? <HeroCarousel items={hero} onOpen={onOpen} /> : <div className="hero hero-placeholder hero-full" aria-hidden />)}
       <ContinueWatchingRow onResume={onResume} onOpenEntry={onOpenEntry} />
       {rows.map((row) =>
         row.collection ? (

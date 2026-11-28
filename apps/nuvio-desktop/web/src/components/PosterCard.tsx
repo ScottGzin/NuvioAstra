@@ -39,9 +39,17 @@ export const PosterCard = memo(function PosterCard({ item, onOpen, showType = fa
     if (!screens.hoverPreview) return;
     const target = e.currentTarget;
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => showHoverPreview(item, target.getBoundingClientRect()), screens.hoverDelayMs);
+    timer.current = window.setTimeout(() => {
+      const art = target.querySelector(".card-art") ?? target;
+      showHoverPreview(item, art, () => {
+        window.clearTimeout(timer.current);
+        onOpen(item);
+      });
+    }, screens.hoverDelayMs);
   };
-  const leave = () => {
+  const leave = (e?: React.MouseEvent) => {
+    // The preview opened over this card: the pointer is now on it, the card is still "hovered".
+    if ((e?.relatedTarget as Element | null)?.closest?.(".hover-preview")) return;
     window.clearTimeout(timer.current);
     hideHoverPreview(item.id);
   };

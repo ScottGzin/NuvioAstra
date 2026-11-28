@@ -1,4 +1,4 @@
-// Settings → Fontes e downloads → Plugins (`PluginsSettingsPage` of the original): repositories of
+// Settings → Conteúdo → Plugins (`PluginsSettingsPage` of the original): repositories of
 // scraper plugins (the Nuvio community `manifest.json` format), each plugin on or off, and the
 // master switch. The scripts run isolated (no access to this computer or the local network).
 

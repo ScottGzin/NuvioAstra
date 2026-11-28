@@ -167,6 +167,41 @@ fn clean(value: &Option<String>) -> Option<String> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
 }
 
+/// An image address as typed by the user, turned into the file itself when it is a page that only
+/// shows the file: GitHub's `github.com/<owner>/<repo>/blob/<branch>/<path>` (and `/raw/`) becomes
+/// `raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>`, and Dropbox's `?dl=0` becomes `?raw=1`.
+/// Anything else is kept as it is.
+pub fn image_url(value: &Option<String>) -> Option<String> {
+    clean(value).map(|url| direct_image(&url))
+}
+
+fn direct_image(url: &str) -> String {
+    let lower = url.to_ascii_lowercase();
+    for prefix in ["https://github.com/", "http://github.com/", "https://www.github.com/"] {
+        if !lower.starts_with(prefix) {
+            continue;
+        }
+        let rest = &url[prefix.len()..];
+        let path = rest.split(['?', '#']).next().unwrap_or(rest);
+        let parts: Vec<&str> = path.splitn(4, '/').collect();
+        if parts.len() == 4 && (parts[2] == "blob" || parts[2] == "raw") && !parts[3].is_empty() {
+            return format!("https://raw.githubusercontent.com/{}/{}/{}", parts[0], parts[1], parts[3]);
+        }
+        return url.to_string();
+    }
+    if lower.starts_with("https://www.dropbox.com/") || lower.starts_with("https://dropbox.com/") {
+        let (base, query) = url.split_once('?').unwrap_or((url, ""));
+        let kept: Vec<&str> = query.split('&').filter(|p| !p.is_empty() && !p.starts_with("dl=") && !p.starts_with("raw=")).collect();
+        let mut out = format!("{base}?raw=1");
+        for p in kept {
+            out.push('&');
+            out.push_str(p);
+        }
+        return out;
+    }
+    url.to_string()
+}
+
 fn genre_of(value: &Option<String>) -> Option<String> {
     clean(value).filter(|g| !g.eq_ignore_ascii_case("none"))
 }
@@ -261,8 +296,8 @@ fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_
             supports_pagination: catalog.supports_pagination(),
         });
     }
-    let cover = clean(&folder.cover_image_url);
-    let gif = clean(&folder.focus_gif_url).filter(|_| folder.focus_gif_enabled);
+    let cover = image_url(&folder.cover_image_url);
+    let gif = image_url(&folder.focus_gif_url).filter(|_| folder.focus_gif_enabled);
     let shape = match folder.tile_shape.to_lowercase().as_str() {
         "landscape" | "wide" => "landscape",
         "square" => "square",
@@ -276,8 +311,8 @@ fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_
         emoji: clean(&folder.cover_emoji),
         shape: shape.into(),
         hide_title: folder.hide_title,
-        backdrop: clean(&folder.hero_backdrop_url),
-        logo: clean(&folder.title_logo_url),
+        backdrop: image_url(&folder.hero_backdrop_url),
+        logo: image_url(&folder.title_logo_url),
         sources: resolved,
         skipped_sources: skipped,
     }
@@ -311,7 +346,7 @@ pub fn views_with(value: &Value, manifests: &[AddonManifest], show_catalog_type:
                 .collect(),
             id: c.id,
             title: c.title,
-            backdrop: clean(&c.backdrop_image_url),
+            backdrop: image_url(&c.backdrop_image_url),
             pin_to_top: c.pin_to_top,
             view_mode: c.view_mode.to_uppercase(),
             show_all_tab: c.show_all_tab,
@@ -510,6 +545,25 @@ pub fn catalog_options(manifests: &[AddonManifest]) -> Vec<CatalogOption> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn page_links_become_the_image_itself() {
+        let gh = Some("https://github.com/higuzord/brazukaotaku/blob/main/est%C3%BAdios/a1.gif".to_string());
+        assert_eq!(image_url(&gh).as_deref(), Some("https://raw.githubusercontent.com/higuzord/brazukaotaku/main/est%C3%BAdios/a1.gif"));
+        let raw = Some(" https://github.com/o/r/raw/main/x/y.webp?raw=true ".to_string());
+        assert_eq!(image_url(&raw).as_deref(), Some("https://raw.githubusercontent.com/o/r/main/x/y.webp"));
+        let repo = Some("https://github.com/o/r".to_string());
+        assert_eq!(image_url(&repo).as_deref(), Some("https://github.com/o/r"));
+        let direct = Some("https://raw.githubusercontent.com/o/r/main/a.gif".to_string());
+        assert_eq!(image_url(&direct), direct);
+        let other = Some("https://imkaptain.github.io/nuvio-assets/assets/images/1.webp".to_string());
+        assert_eq!(image_url(&other), other);
+        let dropbox = Some("https://www.dropbox.com/s/abc/capa.gif?dl=0".to_string());
+        assert_eq!(image_url(&dropbox).as_deref(), Some("https://www.dropbox.com/s/abc/capa.gif?raw=1"));
+        let dropbox_scl = Some("https://www.dropbox.com/scl/fi/x/capa.gif?rlkey=k&dl=0".to_string());
+        assert_eq!(image_url(&dropbox_scl).as_deref(), Some("https://www.dropbox.com/scl/fi/x/capa.gif?raw=1&rlkey=k"));
+        assert_eq!(image_url(&Some("   ".into())), None);
+    }
+
     use super::*;
     use nuvio_core::manifest::parse_manifest;
     use serde_json::json;

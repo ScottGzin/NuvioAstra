@@ -38,7 +38,7 @@ export function App() {
   useEffect(() => {
     api.appMode().then(setAppMode, () => setAppMode("app"));
   }, []);
-  const [boot, setBoot] = useState<Bootstrap | null>(null);
+  const [, setBoot] = useState<Bootstrap | null>(null); // (addon failures are shown in Settings → Addons)
   const [bootError, setBootError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("home");
   /** Pages over the tabs: a title's details, and from it other titles or a person's/studio's page
@@ -231,7 +231,7 @@ export function App() {
 
   return (
     <>
-      <div className={`shell ${full ? "behind-player" : ""}`} aria-hidden={full}>
+      <div className={`shell ${full ? "behind-player" : ""} ${tab === "settings" && top === null ? "on-settings" : ""}`} aria-hidden={full}>
         <Sidebar current={tab} onSelect={select} profile={profile} onProfile={() => setMenu((m) => !m)} />
         {menu && profiles && (
           <ProfileMenu view={profiles} busy={switching !== null} onSwitch={(i) => void switchProfile(i)} onManage={() => { setMenu(false); setManage(true); }} onClose={() => setMenu(false)} />
@@ -251,9 +251,7 @@ export function App() {
           <UpdateBanner automatic={appMode === "app"} waiting={full} />
           {bootError && <div className="banner error">{t("Não foi possível ler os dados do Nuvio Astra:")} {bootError}</div>}
           {openError && <div className="banner error" role="alert">{openError}</div>}
-          {boot && boot.addonsFailed > 0 && (
-            <div className="banner">{t("{failed} de {total} addon(s) não responderam; os demais estão disponíveis.", { failed: boot.addonsFailed, total: boot.addonsEnabled })}</div>
-          )}
+          {/* Addons that did not respond are shown in Settings → Conteúdo → Addons, not over the app. */}
           <div className="screen" hidden={top !== null || folder !== null || tab !== "home"}>
             <Home key={dataKey} onOpen={open} onResume={resume} onOpenEntry={openEntry} onOpenFolder={(collection, f) => setFolder({ collection, folder: f })} />
           </div>

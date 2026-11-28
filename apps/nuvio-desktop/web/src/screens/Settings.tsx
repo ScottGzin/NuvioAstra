@@ -5,7 +5,7 @@
 import { ReleaseNotes } from "../components/ReleaseNotes";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AccountLine as AccountIcon, AddonsLine as AddonsIcon, AudioLine as AudioIcon, HomeLine as HomeIcon, P2pLine as P2pIcon,
+  AccountLine as AccountIcon, AddonsLine as AddonsIcon, AppearanceLine as AppearanceIcon, LinkLine as IntegrationsIcon, AudioLine as AudioIcon, HomeLine as HomeIcon, P2pLine as P2pIcon,
   PendingLine as PendingIcon, TorboxLine as TorboxIcon, DownloadsLine as DownloadsIcon, PlaybackLine as PlaybackIcon, ProfileDataLine as ProfileDataIcon, SubtitlesLine as SubtitlesIcon, UpdatesLine as UpdatesIcon,
 } from "../components/SidebarIcons";
 import { api, errorText, onRemoteSettingsChanged } from "../api";
@@ -41,34 +41,42 @@ import { message } from "../rustErrors";
 type Section = "account" | "home" | "plugins" | "tmdb" | "simkl" | "mdblist" | "discord" | "collections" | "details" | "continue" | "posters" | "addons" | "playback" | "watching" | "controls" | "sources" | "p2p" | "torbox" | "downloads" | "audio" | "subtitles" | "data" | "updates" | "pending";
 
 // The menu: a few groups, each opening into its pages (only one group open at a time).
+//   Conta e perfil      who is using the app
+//   Aparência           how the screens look (Início, Continuar assistindo, detalhes, pôsteres, coleções)
+//   Conteúdo            where titles come from (addons, plugins)
+//   Player              everything about playback
+//   Fontes e downloads  how a source is chosen and opened (debrid, torrent) and downloads
+//   Integrações         outside services; Sobre o app
 const GROUPS: { id: string; label: string; icon: ReactNode; sections: { id: Section; label: string; icon: ReactNode }[] }[] = [
   { id: "profile", label: "Conta e perfil", icon: <AccountIcon />, sections: [
     { id: "account", label: "Conta", icon: <AccountIcon /> },
     { id: "data", label: "Perfil e dados", icon: <ProfileDataIcon /> },
   ] },
-  { id: "content", label: "Conteúdo", icon: <HomeIcon />, sections: [
+  { id: "appearance", label: "Aparência", icon: <AppearanceIcon />, sections: [
     { id: "home", label: "Início", icon: <HomeIcon /> },
     { id: "continue", label: "Continuar assistindo", icon: <HomeIcon /> },
-    { id: "collections", label: "Coleções", icon: <HomeIcon /> },
     { id: "details", label: "Tela de detalhes", icon: <HomeIcon /> },
     { id: "posters", label: "Pôsteres", icon: <HomeIcon /> },
+    { id: "collections", label: "Coleções", icon: <HomeIcon /> },
+  ] },
+  { id: "content", label: "Conteúdo", icon: <AddonsIcon />, sections: [
     { id: "addons", label: "Addons", icon: <AddonsIcon /> },
+    { id: "plugins", label: "Plugins", icon: <AddonsIcon /> },
   ] },
   { id: "player", label: "Player", icon: <PlaybackIcon />, sections: [
     { id: "playback", label: "Imagem e vídeo", icon: <PlaybackIcon /> },
-    { id: "watching", label: "Episódios e pular", icon: <PlaybackIcon /> },
-    { id: "controls", label: "Controles e buffer", icon: <PlaybackIcon /> },
     { id: "audio", label: "Áudio", icon: <AudioIcon /> },
     { id: "subtitles", label: "Legendas", icon: <SubtitlesIcon /> },
+    { id: "watching", label: "Episódios e pular", icon: <PlaybackIcon /> },
+    { id: "controls", label: "Controles e buffer", icon: <PlaybackIcon /> },
   ] },
   { id: "sources", label: "Fontes e downloads", icon: <DownloadsIcon />, sections: [
     { id: "sources", label: "Fontes", icon: <DownloadsIcon /> },
-    { id: "plugins", label: "Plugins", icon: <AddonsIcon /> },
-    { id: "p2p", label: "Torrent / P2P", icon: <P2pIcon /> },
     { id: "torbox", label: "Debrid", icon: <TorboxIcon /> },
+    { id: "p2p", label: "Torrent / P2P", icon: <P2pIcon /> },
     { id: "downloads", label: "Downloads", icon: <DownloadsIcon /> },
   ] },
-  { id: "integrations", label: "Integrações", icon: <AddonsIcon />, sections: [
+  { id: "integrations", label: "Integrações", icon: <IntegrationsIcon />, sections: [
     { id: "tmdb", label: "TMDB", icon: <AddonsIcon /> },
     { id: "simkl", label: "Simkl", icon: <AddonsIcon /> },
     { id: "mdblist", label: "MDBList", icon: <AddonsIcon /> },
@@ -110,6 +118,9 @@ const KEYWORDS: Partial<Record<Section, string>> = {
 };
 const groupOf = (s: Section) => GROUPS.find((g) => g.sections.some((x) => x.id === s))!.id;
 
+/** The page left open, kept while the app runs (a new start opens Início again). */
+const remembered: { section: Section; group: string | null } = { section: "home", group: groupOf("home") };
+
 function Chevron({ open }: { open: boolean }) {
   return (
     <svg className={`nav-chevron ${open ? "open" : ""}`} viewBox="0 0 24 24" width="14" height="14" aria-hidden fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -141,8 +152,12 @@ export function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<ProfileSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>("home");
-  const [openGroup, setOpenGroup] = useState<string | null>(() => groupOf("home"));
+  const [section, setSection] = useState<Section>(remembered.section);
+  const [openGroup, setOpenGroup] = useState<string | null>(remembered.group);
+  useEffect(() => {
+    remembered.section = section;
+    remembered.group = openGroup;
+  }, [section, openGroup]);
   const [query, setQuery] = useState("");
   const fold = (v: string) => v.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   const found = query.trim()

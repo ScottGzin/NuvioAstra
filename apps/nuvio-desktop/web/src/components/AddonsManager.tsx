@@ -126,6 +126,7 @@ export function AddonsManager() {
   const active = view.addons.filter((a) => a.status === "ok").length;
   const catalogs = view.addons.filter((a) => a.enabled).reduce((n, a) => n + a.catalogCount, 0);
   const ro = view.readOnly;
+  const unanswered = view.addons.filter((a) => a.status === "error");
 
   return (
     <div className="settings-group addons" data-testid="addons">
@@ -134,6 +135,12 @@ export function AddonsManager() {
         <div><b>{active}</b><span className="muted small">{t("Ativos")}</span></div>
         <div><b>{catalogs}</b><span className="muted small">{t("Catálogos")}</span></div>
       </div>
+
+      {unanswered.length > 0 && (
+        <div className="addon-unanswered" role="status" data-testid="addons-unanswered">
+          {t("Não responderam: {names}. Os outros addons estão funcionando.", { names: unanswered.map((a) => a.name).join(", ") })}
+        </div>
+      )}
 
       {ro && <div className="banner">{t("Este perfil usa os addons do perfil principal. Para gerenciá-los, entre no perfil principal ou desative “Usar addons do perfil principal” na edição do perfil.")}</div>}
 

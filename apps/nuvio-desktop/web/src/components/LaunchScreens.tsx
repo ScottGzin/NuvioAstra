@@ -67,10 +67,15 @@ export function WhoIsWatching({ view, onPick, onManage }: { view: ProfilesView; 
 }
 
 let promptShown = false;
+/** The "continue where you left off?" card leaves by itself after this long untouched (paused
+ * while the pointer is over it). */
+const RESUME_PROMPT_MS = 30_000;
 
 export function ResumePrompt({ onResume }: { onResume(entry: HistoryEntry): void }) {
   const screens = useScreens();
   const [entry, setEntry] = useState<HistoryEntry | null>(null);
+  const [hover, setHover] = useState(false);
+  const [leaving, setLeaving] = useState(false);
   useEffect(() => {
     if (promptShown) return;
     let cancelled = false;
@@ -92,10 +97,27 @@ export function ResumePrompt({ onResume }: { onResume(entry: HistoryEntry): void
       window.clearTimeout(timer);
     };
   }, []);
+  useEffect(() => {
+    if (!entry || hover) return;
+    const timer = window.setTimeout(() => setLeaving(true), RESUME_PROMPT_MS);
+    return () => window.clearTimeout(timer);
+  }, [entry, hover]);
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = window.setTimeout(() => setEntry(null), 350);
+    return () => window.clearTimeout(timer);
+  }, [leaving]);
   if (!entry || !screens.cwResumePrompt) return null;
   const code = episodeCode(entry);
   return (
-    <div className="resume-prompt" role="dialog" aria-label={t("Continuar de onde parou?")} data-testid="resume-prompt">
+    <div
+      className={`resume-prompt ${leaving ? "leaving" : ""}`}
+      role="dialog"
+      aria-label={t("Continuar de onde parou?")}
+      data-testid="resume-prompt"
+      onMouseEnter={() => setHover(true)}
+      onMouseLeave={() => setHover(false)}
+    >
       <img src={entry.episodeThumbnail ?? entry.background ?? entry.poster ?? ""} alt="" />
       <div className="resume-prompt-body">
         <div className="muted small">{t("Continuar de onde parou?")}</div>

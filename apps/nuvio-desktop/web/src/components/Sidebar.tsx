@@ -48,8 +48,7 @@ export function Sidebar({ current, onSelect, profile, onProfile }: Props) {
           </li>
         ))}
       </ul>
-      <span className="spacer" />
-      <div className="sidebar-divider" aria-hidden />
+      {/* (the four tabs are centered on the bar; settings and profile sit at the bottom) */}
       <button
         className={`nav-item ${current === "settings" ? "active" : ""}`}
         aria-current={current === "settings" ? "page" : undefined}
