@@ -132,7 +132,7 @@ async fn build_view(state: &AppState) -> Result<AddonsView, String> {
             .iter()
             .map(|a| {
                 let manifest = if a.enabled { by_url.get(a.manifest_url.as_str()).copied() } else { None };
-                view_of(&a.manifest_url, a.enabled, manifest, a.summary.as_ref(), loaded.errors.get(&a.manifest_url))
+                view_of(&a.manifest_url, a.enabled, manifest, a.summary.as_ref(), loaded.errors.get(&a.manifest_url).cloned().or_else(|| state.addons.late_error(&a.manifest_url)).as_ref())
             })
             .collect(),
     })

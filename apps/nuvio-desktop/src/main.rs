@@ -693,6 +693,36 @@ fn main() {
             uitest::uitest_break_display_sync
         ])
         .setup(move |app| {
+            // First of all (before the interface can ask for the addons): addons started from their disk copy are re-checked in the background; when one
+            // changed, the screens that use the addons reload (same event as a sync).
+            {
+                let handle = app.handle().clone();
+                services::addons::set_refresher(Box::new(move |urls| {
+                    let handle = handle.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = handle.state::<AppState>();
+                        state
+                            .addons
+                            .refresh_from_network(urls, || {
+                                // Addons arriving close together reload the screens once.
+                                static PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                                if PENDING.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                                    return;
+                                }
+                                let handle = handle.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                                    PENDING.store(false, std::sync::atomic::Ordering::SeqCst);
+                                    let profile = handle.state::<AppState>().active_profile();
+                                    // A soft refresh: Home adds what arrived without starting over
+                                    // (no scroll jump); other screens read the new list when opened.
+                                    let _ = handle.emit("sync-applied", account::SyncApplied { profile, changed: vec!["addons-late".into()] });
+                                });
+                            })
+                            .await;
+                    });
+                }));
+            }
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Nuvio Astra")
                 .inner_size(1280.0, 760.0)

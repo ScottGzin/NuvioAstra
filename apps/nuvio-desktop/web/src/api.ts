@@ -83,8 +83,15 @@ export function onProfilesChanged(listener: () => void): () => void {
 export function reloadProfileData() {
   newEpoch("profile");
 }
+/** Addons that answered late (or changed) at start-up: Home re-reads its rows in place. */
+const lateAddonListeners = new Set<() => void>();
+export function onLateAddons(listener: () => void): () => void {
+  lateAddonListeners.add(listener);
+  return () => lateAddonListeners.delete(listener);
+}
 export function notifyRemoteChange(_profile: number, changed: string[]) {
   if (changed.includes("addons")) newEpoch("addons");
+  if (changed.includes("addons-late")) lateAddonListeners.forEach((l) => l());
   if (changed.includes("profiles")) profileListeners.forEach((l) => l());
   if (changed.includes("collections") || changed.includes("home")) {
     pageCache.clear(); // "ocultar não lançados" may have changed

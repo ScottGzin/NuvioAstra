@@ -8,7 +8,7 @@
 // same featured titles.
 
 import { useEffect, useState } from "react";
-import { api, dataEpoch, errorText, onDataEpoch } from "../api";
+import { api, dataEpoch, errorText, onDataEpoch, onLateAddons } from "../api";
 import { CatalogRow } from "../components/CatalogRow";
 import { CollectionRow } from "../components/CollectionRow";
 import { ContinueWatchingRow } from "../components/ContinueWatching";
@@ -66,6 +66,12 @@ export function Home({ onOpen, onResume, onOpenEntry, onOpenFolder }: Props) {
       }),
     [],
   );
+
+  // Addons that answered late: the rows are read again in place (the old ones stay until then).
+  useEffect(() => onLateAddons(() => {
+    viewCache = null;
+    setGeneration((g) => g + 1);
+  }), []);
 
   useEffect(() => {
     if (viewCache) return;
