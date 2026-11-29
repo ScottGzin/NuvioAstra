@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { api } from "../api";
 import { listen } from "../tauri";
-import type { CssRect, MetaVideo, PlayerSettings } from "../types";
+import type { CssRect, MetaVideo, ParentalGuide, PlayerSettings } from "../types";
 import { playbackItem } from "../library";
 import { usePlayer } from "./PlayerContext";
 import { P2pStats } from "./P2pStats";
@@ -26,6 +26,44 @@ import { SubtitleMenu } from "./SubtitleMenu";
 import { SubmitIntroDialog } from "./SubmitIntroDialog";
 import { PartyPanel } from "../components/PartyPanel";
 import { t } from "../i18n";
+
+const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
+
+/** IMDb parents guide of the title, for a few seconds when playback starts (Settings → Assistidos). */
+function ContentWarnings({ id }: { id: string }) {
+  const [guide, setGuide] = useState<ParentalGuide | null>(null);
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setGuide(null);
+    setGone(false);
+    api.parentalGuide(id).then((g) => { if (alive) setGuide(g); }, () => {});
+    return () => { alive = false; };
+  }, [id]);
+  useEffect(() => {
+    if (!guide) return;
+    const timer = window.setTimeout(() => setGone(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [guide]);
+  if (!guide || gone) return null;
+  const rows: [string, string | null][] = [
+    [t("Nudez"), guide.nudity],
+    [t("Violência"), guide.violence],
+    [t("Linguagem"), guide.profanity],
+    [t("Álcool"), guide.alcohol],
+    [t("Cenas assustadoras"), guide.frightening],
+  ];
+  const shown = rows.filter(([, value]) => !!value);
+  if (!shown.length) return null;
+  return (
+    <div className="content-warnings" role="status" aria-live="polite" data-testid="content-warnings">
+      <b>{t("Avisos de conteúdo")}</b>
+      {shown.map(([label, value]) => (
+        <span key={label}><span className="muted">{label}:</span> {value}</span>
+      ))}
+    </div>
+  );
+}
 
 interface VideoLayout {
   /** `null` = the whole window. */
@@ -292,8 +330,18 @@ export function FullPlayer() {
         // The original desktop player: Space/Enter play-pause, arrows seek (10 s) and change the
         // volume (5 %); M mute, F/F11 full screen, N next episode, Esc back.
         case " ": case "Enter": case "k": e.preventDefault(); void api.playerCommand({ type: "togglePause" }); break;
-        case "ArrowLeft": e.preventDefault(); seekBy(-10); break;
-        case "ArrowRight": e.preventDefault(); seekBy(10); break;
+        case "ArrowLeft": case "j": case "J": e.preventDefault(); seekBy(e.shiftKey ? -30 : -10); break;
+        case "ArrowRight": e.preventDefault(); seekBy(e.shiftKey ? 30 : 10); break;
+        case ",": if (!live) { void api.playerCommand({ type: "setPaused", paused: true }); void api.playerCommand({ type: "frameStep", back: true }); } break;
+        case ".": if (!live) { void api.playerCommand({ type: "setPaused", paused: true }); void api.playerCommand({ type: "frameStep", back: false }); } break;
+        case "<": case ">": {
+          if (live) break;
+          const now = snapshot?.speed ?? 1;
+          const at = SPEEDS.findIndex((v) => Math.abs(v - now) < 0.01);
+          const next = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, (at < 0 ? 3 : at) + (e.key === ">" ? 1 : -1)))];
+          void api.playerCommand({ type: "setSpeed", speed: next });
+          break;
+        }
         case "ArrowUp": e.preventDefault(); void api.playerCommand({ type: "setVolume", volume: Math.min(200, (snapshot?.volume ?? 100) + 5) }); break;
         case "ArrowDown": e.preventDefault(); void api.playerCommand({ type: "setVolume", volume: Math.max(0, (snapshot?.volume ?? 100) - 5) }); break;
         case "m": void api.playerCommand({ type: "setMute", mute: !snapshot?.mute }); break;
@@ -311,6 +359,13 @@ export function FullPlayer() {
           if (sourcesOpen) { setSourcesOpen(false); break; }
           if (choosingNext) { setChoosingNext(false); break; }
           void leave();
+          break;
+        default:
+          // 1–9 jump to that tenth of the video (0 and 1 both go to the start), as the desktop app.
+          if (/^[0-9]$/.test(e.key) && !live && (snapshot?.duration ?? 0) > 0) {
+            e.preventDefault();
+            void api.playerCommand({ type: "seek", seconds: (Number(e.key) / 10) * (snapshot?.duration ?? 0), relative: false });
+          }
           break;
       }
     };
@@ -358,6 +413,9 @@ export function FullPlayer() {
         </div>
       )}
       <EnhanceNotice key={`notice-${snapshot?.session}`} snapshot={snapshot} />
+      {playerSettings?.showParentalGuide && session?.episode && (
+        <ContentWarnings key={`warnings-${session.episode.video.id}`} id={session.episode.meta.id} />
+      )}
       {seekHint && <div className="player-seek-hint" role="status" aria-live="polite">{seekHint}</div>}
       <PlayerControls
         snapshot={snapshot}

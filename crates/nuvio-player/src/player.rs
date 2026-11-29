@@ -59,6 +59,8 @@ pub struct VideoConfig {
     pub audio_passthrough: bool,
     /// `sub-codepage` for SRT files without a BOM (empty = mpv default).
     pub subtitle_codepage: String,
+    /// Settings → Controlo e memória intermédia: keep the demuxer cache on disk.
+    pub cache_on_disk: bool,
 }
 
 /// What to play.
@@ -292,8 +294,11 @@ pub enum PlayerCommand {
     SetAudioAmplification { db: i64 },
     /// Downmix to an ffmpeg layout name (`stereo`, `5.1`, …); empty restores the default.
     SetAudioDownmix { layout: String },
-    /// HTTP stream buffer: `cache-secs`, `demuxer-readahead-secs` and `demuxer-max-bytes`.
-    SetBuffer { max_seconds: f64, back_seconds: f64, max_bytes: i64 },
+    /// HTTP stream buffer: `cache-secs`, `demuxer-readahead-secs`, `demuxer-max-bytes` and
+    /// `demuxer-max-back-bytes` (0 leaves one of them at its default).
+    SetBuffer { max_seconds: f64, back_seconds: f64, max_bytes: i64, back_bytes: i64 },
+    /// One frame forward or back (while paused), like the desktop player's , and . keys.
+    FrameStep { back: bool },
     ApplySubtitleStyle { style: SubtitleStyle },
     SetResizeMode { mode: ResizeMode },
     SetMotion { motion: Motion },
@@ -494,6 +499,10 @@ pub(crate) fn startup_options(video: &VideoConfig, unified_memory_gpu: bool, sha
     }
     set("demuxer-max-bytes", "150MiB");
     set("demuxer-max-back-bytes", "50MiB");
+    if video.cache_on_disk {
+        set("cache-on-disk", "yes");
+        set("demuxer-cache-dir", &std::env::temp_dir().join("NuvioAstra-cache").display().to_string());
+    }
     set("demuxer-seekable-cache", "yes");
     set("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15");
     if let Some(dir) = shader_cache {
@@ -710,11 +719,22 @@ impl Player {
             PlayerCommand::SetAudioDownmix { layout } => {
                 mpv.set_property("audio-channels", if layout.is_empty() { "auto" } else { layout })
             }
-            PlayerCommand::SetBuffer { max_seconds, back_seconds, max_bytes } => {
-                mpv.set_property_f64("cache-secs", max_seconds.max(0.0))?;
-                mpv.set_property_f64("demuxer-readahead-secs", back_seconds.max(0.0))?;
-                mpv.set_property("demuxer-max-bytes", &(*max_bytes).max(0).to_string())
+            PlayerCommand::SetBuffer { max_seconds, back_seconds, max_bytes, back_bytes } => {
+                if *max_seconds > 0.0 {
+                    mpv.set_property_f64("cache-secs", *max_seconds)?;
+                }
+                if *back_seconds > 0.0 {
+                    mpv.set_property_f64("demuxer-readahead-secs", *back_seconds)?;
+                }
+                if *max_bytes > 0 {
+                    mpv.set_property("demuxer-max-bytes", &max_bytes.to_string())?;
+                }
+                if *back_bytes > 0 {
+                    mpv.set_property("demuxer-max-back-bytes", &back_bytes.to_string())?;
+                }
+                Ok(())
             }
+            PlayerCommand::FrameStep { back } => mpv.command(&[if *back { "frame-back-step" } else { "frame-step" }]),
             PlayerCommand::ApplySubtitleStyle { style } => self.apply_subtitle_style(style),
             PlayerCommand::SetResizeMode { mode } => {
                 *self.resize_mode.lock().expect("mode lock") = *mode;

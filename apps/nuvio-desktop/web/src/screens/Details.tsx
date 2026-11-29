@@ -10,7 +10,7 @@ import { TorrentStart } from "../components/TorrentStart";
 import { clock, episodeCode, libraryItemFromDetails, playbackItem, refreshLibraryViews, remaining, useLibraryVersion } from "../library";
 import { usePlayer } from "../player/PlayerContext";
 import type { Details as DetailsData, HistoryEntry, MetaPreview, MetaRef, MetaVideo, MetaScreenSettings, ParentalGuide, RemoteResume, ShuffleView, StreamEntry, TitleProgress, TraktComment, TraktCommentsPage } from "../types";
-import { addonLabel, t } from "../i18n";
+import { addonLabel, locale, t } from "../i18n";
 
 interface Props {
   /** Type and id exactly as the catalog item gave them (validated by `metaRef`); `resume` when
@@ -19,6 +19,36 @@ interface Props {
   onBack(): void;
   /** Opens another title ("More Like This"); the screen remounts for it. */
   onOpen(item: MetaPreview): void;
+  /** Opens a person's, studio's or network's TMDB page. */
+  onEntity?(kind: "person" | "company" | "network", id: number, name: string): void;
+}
+
+/** TMDB status in the interface language ("Released" → "Lançado" → "صدر"). */
+const STATUS: Record<string, string> = {
+  Released: "Lançado", Ended: "Finalizada", "Returning Series": "Em exibição", Canceled: "Cancelada", "In Production": "Em produção",
+  Planned: "Planejado", "Post Production": "Pós-produção", Rumored: "Rumor", Pilot: "Piloto",
+};
+
+/** "BR, US" (TMDB region codes) as region names in the interface language; other texts as they are. */
+function regionNames(value: string | null): string | null {
+  if (!value || !/^[A-Z]{2}(, ?[A-Z]{2})*$/.test(value.trim())) return value;
+  try {
+    const names = new Intl.DisplayNames([locale()], { type: "region" });
+    return value.split(",").map((c) => names.of(c.trim()) ?? c.trim()).join(", ");
+  } catch {
+    return value;
+  }
+}
+
+/** "pt" (an ISO code) as the language name; other texts as they are. */
+function languageName(value: string | null): string | null {
+  if (!value || !/^[a-z]{2,3}$/.test(value.trim())) return value;
+  try {
+    const name = new Intl.DisplayNames([locale()], { type: "language" }).of(value.trim());
+    return name ? name.charAt(0).toLocaleUpperCase(locale()) + name.slice(1) : value;
+  } catch {
+    return value;
+  }
 }
 
 /** Short labels of the MDBList sources (`MetaExternalRating` in the original). */
@@ -56,7 +86,7 @@ function episodeLabel(v: MetaVideo): string {
   return v.season != null && v.episode != null ? t("T{season} E{episode}", { season: v.season, episode: v.episode }) : "";
 }
 
-export function Details({ item, onBack, onOpen }: Props) {
+export function Details({ item, onBack, onOpen, onEntity }: Props) {
   const { contentType, id } = item;
   const player = usePlayer();
   const [data, setData] = useState<DetailsData | null>(null);
@@ -341,7 +371,20 @@ export function Details({ item, onBack, onOpen }: Props) {
           <div className="details-info">
             {m.logo ? <img className="details-logo" src={m.logo} alt={m.name} /> : <h1>{m.name}</h1>}
             <div className="meta-line">
-              {[m.releaseInfo, m.runtime, m.imdbRating && `★ ${m.imdbRating}`, m.ageRating].filter(Boolean).join("   ")}
+              {/* The runtime ("111 min") is isolated: in an RTL page the unit would otherwise jump
+                  to the other side of the numbers around it. */}
+              {([
+                { text: m.releaseInfo, ltr: false },
+                { text: m.runtime, ltr: true },
+                { text: m.imdbRating ? `★ ${m.imdbRating}` : null, ltr: false },
+                { text: m.ageRating, ltr: false },
+              ] as { text: string | null; ltr: boolean }[])
+                .filter((part) => part.text)
+                .map((part, index, all) => (
+                  <span key={index} dir={part.ltr ? "ltr" : undefined}>
+                    {part.text}{index < all.length - 1 ? "   " : ""}
+                  </span>
+                ))}
             </div>
             {metaSettings?.showOverallRatings !== false && data.ratings.length > 0 && (
               <div className="external-ratings" aria-label={t("Avaliações externas")}>
@@ -430,10 +473,10 @@ export function Details({ item, onBack, onOpen }: Props) {
               {(
                 [
                   [t("Classificação"), m.ageRating],
-                  [t("Situação"), m.status],
+                  [t("Situação"), m.status && t(STATUS[m.status] ?? m.status)],
                   [t("Roteiro"), m.writer.join(", ")],
-                  [t("País"), m.country],
-                  [t("Idioma"), m.language],
+                  [t("País"), regionNames(m.country)],
+                  [t("Idioma"), languageName(m.language)],
                   [t("Prêmios"), m.awards],
                   [t("Site"), m.website],
                 ] as const
@@ -497,14 +540,60 @@ export function Details({ item, onBack, onOpen }: Props) {
           <section className="details-section">
             <h2>{t("Elenco")}</h2>
             <div className="cast">
-              {m.cast.slice(0, 30).map((p) => (
-                <div key={`${p.name}-${p.role ?? ""}`} className="person">
-                  <div className="person-photo">{p.photo ? <img src={p.photo} alt="" loading="lazy" /> : p.name.slice(0, 1)}</div>
-                  <div className="small">{p.name}</div>
-                  {p.role && <div className="muted small">{p.role}</div>}
-                </div>
-              ))}
+              {m.cast.slice(0, 30).map((p) => {
+                const body = (
+                  <>
+                    <div className="person-photo">{p.photo ? <img src={p.photo} alt="" loading="lazy" /> : p.name.slice(0, 1)}</div>
+                    <div className="small">{p.name}</div>
+                    {p.role && <div className="muted small">{p.role}</div>}
+                  </>
+                );
+                const key = `${p.name}-${p.role ?? ""}`;
+                return p.tmdbId != null && onEntity ? (
+                  <button key={key} type="button" className="person person-link" title={t("Ver os trabalhos de {name}", { name: p.name })} onClick={() => onEntity("person", p.tmdbId!, p.name)}>
+                    {body}
+                  </button>
+                ) : (
+                  <div key={key} className="person">{body}</div>
+                );
+              })}
             </div>
+          </section>
+        )}
+
+        {sectionOn("production") && ((m.companies?.length ?? 0) > 0 || (m.networks?.length ?? 0) > 0) && (
+          <section className="details-section details-production" data-testid="details-production">
+            <h2>{t("Produção")}</h2>
+            {(m.companies?.length ?? 0) > 0 && (
+              <div className="company-group">
+                <div className="muted small">{t("Estúdios")}</div>
+                <div className="company-logos">
+                  {m.companies!.map((c) => {
+                    const body = c.logo ? <img src={c.logo} alt={c.name} loading="lazy" /> : c.name;
+                    return c.id != null && onEntity ? (
+                      <button type="button" className="company-logo" key={`studio-${c.id}`} title={c.name} onClick={() => onEntity("company", c.id!, c.name)}>{body}</button>
+                    ) : (
+                      <span className="company-logo" key={`studio-${c.id ?? c.name}`} title={c.name}>{body}</span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {(m.networks?.length ?? 0) > 0 && (
+              <div className="company-group">
+                <div className="muted small">{t("Canais")}</div>
+                <div className="company-logos">
+                  {m.networks!.map((c) => {
+                    const body = c.logo ? <img src={c.logo} alt={c.name} loading="lazy" /> : c.name;
+                    return c.id != null && onEntity ? (
+                      <button type="button" className="company-logo" key={`network-${c.id}`} title={c.name} onClick={() => onEntity("network", c.id!, c.name)}>{body}</button>
+                    ) : (
+                      <span className="company-logo" key={`network-${c.id ?? c.name}`} title={c.name}>{body}</span>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </section>
         )}
 

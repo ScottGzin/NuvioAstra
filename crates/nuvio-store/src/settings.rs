@@ -221,7 +221,9 @@ pub struct PlayerSettings {
     pub buffer_for_playback_ms: i64,
     pub buffer_for_playback_after_rebuffer_ms: i64,
     pub back_buffer_duration_ms: i64,
+    /// Cache ahead (`demuxer-max-bytes`, MB) and kept behind (`demuxer-max-back-bytes`, MB).
     pub target_buffer_size_mb: i64,
+    pub back_buffer_size_mb: i64,
     pub vod_cache_enabled: bool,
     /// `auto` or `manual`.
     pub vod_cache_size_mode: String,
@@ -302,7 +304,8 @@ impl Default for PlayerSettings {
             buffer_for_playback_ms: 5_000,
             buffer_for_playback_after_rebuffer_ms: 3_000,
             back_buffer_duration_ms: 10_000,
-            target_buffer_size_mb: 100,
+            target_buffer_size_mb: 150,
+            back_buffer_size_mb: 50,
             vod_cache_enabled: false,
             vod_cache_size_mode: "auto".into(),
             vod_cache_size_mb: 500,
@@ -736,6 +739,7 @@ impl PlayerSettings {
         self.buffer_for_playback_after_rebuffer_ms = self.buffer_for_playback_after_rebuffer_ms.clamp(1_000, 120_000);
         self.back_buffer_duration_ms = self.back_buffer_duration_ms.clamp(0, 120_000);
         self.target_buffer_size_mb = self.target_buffer_size_mb.clamp(50, 65_536);
+        self.back_buffer_size_mb = self.back_buffer_size_mb.clamp(8, 2_048);
         if !matches!(self.vod_cache_size_mode.as_str(), "auto" | "manual") {
             self.vod_cache_size_mode = d.vod_cache_size_mode;
         }
@@ -876,6 +880,7 @@ impl LegacyStore {
             buffer_for_playback_after_rebuffer_ms: int("buffer_for_playback_after_rebuffer_ms").unwrap_or(d.buffer_for_playback_after_rebuffer_ms),
             back_buffer_duration_ms: int("back_buffer_duration_ms").unwrap_or(d.back_buffer_duration_ms),
             target_buffer_size_mb: int("target_buffer_size_mb").unwrap_or(d.target_buffer_size_mb),
+            back_buffer_size_mb: int("back_buffer_size_mb").unwrap_or(d.back_buffer_size_mb),
             vod_cache_enabled: boolean("vod_cache_enabled").unwrap_or(d.vod_cache_enabled),
             vod_cache_size_mode: get("vod_cache_size_mode").unwrap_or(d.vod_cache_size_mode),
             vod_cache_size_mb: int("vod_cache_size_mb").unwrap_or(d.vod_cache_size_mb),
@@ -945,7 +950,7 @@ mod tests {
         assert!(p.chapter_title_enabled && p.hold_to_speed_enabled && p.show_parental_guide);
         assert_eq!(p.hold_to_speed_value, 2.0);
         assert_eq!((p.audio_amplification_db, p.center_mix_level_db, p.audio_output_channels.as_str()), (0, 0, "2.0"));
-        assert!(!p.buffer_enabled && p.min_buffer_ms == 15_000 && p.max_buffer_ms == 45_000 && p.target_buffer_size_mb == 100);
+        assert!(!p.buffer_enabled && p.min_buffer_ms == 15_000 && p.max_buffer_ms == 45_000 && p.target_buffer_size_mb == 150 && p.back_buffer_size_mb == 50);
         assert!(!p.vod_cache_enabled && p.vod_cache_size_mode == "auto" && p.vod_cache_size_mb == 500);
 
         let bad = PlayerSettings {

@@ -17,6 +17,7 @@ mod capture;
 mod manage;
 mod p2p;
 mod pip;
+mod playlists;
 mod selftest;
 mod services;
 mod streams;
@@ -747,6 +748,8 @@ fn main() {
             api::mdblist_settings,
             api::mdblist_settings_set,
             api::more_like_this,
+            api::tmdb_entity,
+            api::tmdb_entity_titles,
             api::tmdb_settings,
             api::tmdb_settings_set,
             api::tmdb_source_page,
@@ -769,6 +772,9 @@ fn main() {
             api::livetv_channels,
             api::livetv_matches,
             api::livetv_import_m3u,
+            playlists::m3u_list,
+            playlists::m3u_add,
+            playlists::m3u_remove,
             api::livetv_fallback_channels,
             api::livetv_favorites,
             api::livetv_toggle_favorite,
@@ -823,9 +829,14 @@ fn main() {
             api::skip_credentials_set,
             api::skip_submit_timing,
             api::collections_editor_save,
+            api::collections_edit,
+            api::collections_save,
             api::download_from_stream,
             api::download_control,
             api::download_play,
+            api::downloads_folder,
+            api::downloads_choose_folder,
+            api::open_downloads_folder,
             api::shuffle_set,
             api::shuffle_pick,
             manage::addons_list,

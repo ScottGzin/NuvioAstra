@@ -19,6 +19,8 @@ pub struct MetaPerson {
     pub name: String,
     pub role: Option<String>,
     pub photo: Option<String>,
+    /// TMDB person id (cast filled from TMDB): opens the person's page.
+    pub tmdb_id: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -131,6 +133,15 @@ impl MetaDetails {
     }
 }
 
+/// A studio (`production_companies`) or a network (`networks`) of a title, from TMDB.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaCompany {
+    pub id: Option<i64>,
+    pub name: String,
+    pub logo: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaDetails {
@@ -158,6 +169,10 @@ pub struct MetaDetails {
     pub default_video_id: Option<String>,
     pub videos: Vec<MetaVideo>,
     pub trailers: Vec<MetaTrailer>,
+    /// Studios of the title (TMDB); empty when TMDB is off or does not know it.
+    pub companies: Vec<MetaCompany>,
+    /// Networks of a series (TMDB).
+    pub networks: Vec<MetaCompany>,
 }
 
 impl MetaDetails {
@@ -188,12 +203,13 @@ fn people(obj: &Map<String, Value>, name: &str) -> Vec<MetaPerson> {
                     name,
                     role: optional_string(p, "character").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
                     photo: optional_string(p, "photo").map(|v| v.trim().to_string()).filter(|v| !v.is_empty()),
+                    tmdb_id: None,
                 })
             }
             other => primitive_content(other)
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty())
-                .map(|name| MetaPerson { name, role: None, photo: None }),
+                .map(|name| MetaPerson { name, role: None, photo: None, tmdb_id: None }),
         })
         .collect()
 }
@@ -246,7 +262,7 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
     }
     for name in link_names(meta, &["cast", "actors", "actor"]) {
         if !cast.iter().any(|p| p.name.eq_ignore_ascii_case(&name)) {
-            cast.push(MetaPerson { name, role: None, photo: None });
+            cast.push(MetaPerson { name, role: None, photo: None, tmdb_id: None });
         }
     }
     let director = dedupe(
@@ -311,6 +327,8 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
         default_video_id,
         videos,
         trailers: trailers(meta),
+        companies: Vec::new(),
+        networks: Vec::new(),
     })
 }
 

@@ -15,6 +15,7 @@ import { AddonsManager } from "../components/AddonsManager";
 import { PluginsManager } from "../components/PluginsManager";
 import { checkForUpdates, installUpdate, useUpdates } from "../updates";
 import { Avatar } from "../components/ProfileMenu";
+import { chooserOnLaunch, setChooserOnLaunch } from "../components/WhoIsWatching";
 import { LANGUAGES, languageLabel } from "../languages";
 import { P2P_CONSENT_TEXT, megabytes } from "../components/TorrentStart";
 import { ANIME_MODES, ENHANCEMENTS, MOTIONS } from "../player/EnhanceMenu";
@@ -23,7 +24,9 @@ import { SubtitleAppearance } from "../components/SubtitleAppearance";
 import { HeroCatalogs } from "../components/HeroCatalogs";
 import { AudioSettings } from "../components/AudioSettings";
 import { BufferSettings } from "../components/BufferSettings";
-import { CollectionsManager } from "../components/CollectionsManager";
+import { ControlsSettings } from "../components/ControlsSettings";
+import { DownloadsSection } from "../components/DownloadsSection";
+import { CollectionsEditor } from "../components/CollectionsEditor";
 import { ServersPanel } from "../components/ServersPanel";
 import { PosterCardStyle } from "../components/PosterCardStyle";
 import { SourceSettings } from "../components/SourceSettings";
@@ -36,7 +39,7 @@ import { LANGUAGES_UI, addonLabel, localizeCatalogTitle, locale, t, useLang, typ
 import { chooseAppLanguage } from "../appLanguage";
 import { message } from "../rustErrors";
 
-type Section = "account" | "home" | "layout" | "details" | "collections" | "sources" | "addons" | "playback" | "watching" | "p2p" | "audio" | "subtitles" | "services" | "servers" | "debrid" | "data" | "updates" | "pending";
+type Section = "account" | "home" | "layout" | "details" | "collections" | "sources" | "addons" | "plugins" | "playback" | "watching" | "controls" | "p2p" | "downloads" | "audio" | "subtitles" | "services" | "servers" | "debrid" | "data" | "updates" | "pending";
 
 // The upstream menu: a few groups, each opening into its pages (one group open at a time).
 const GROUPS: { id: string; label: string; icon: ReactNode; sections: { id: Section; label: string; icon: ReactNode }[] }[] = [
@@ -44,22 +47,27 @@ const GROUPS: { id: string; label: string; icon: ReactNode; sections: { id: Sect
     { id: "account", label: "Conta", icon: <AccountIcon /> },
     { id: "data", label: "Perfil e dados", icon: <ProfileDataIcon /> },
   ] },
-  { id: "content", label: "Conteúdo", icon: <HomeIcon />, sections: [
+  { id: "appearance", label: "Aparência", icon: <DetailsIcon />, sections: [
     { id: "home", label: "Início", icon: <HomeIcon /> },
     { id: "layout", label: "Layout", icon: <HomeIcon /> },
     { id: "details", label: "Detalhes", icon: <DetailsIcon /> },
     { id: "collections", label: "Coleções", icon: <DetailsIcon /> },
+  ] },
+  { id: "content", label: "Conteúdo", icon: <AddonsIcon />, sections: [
     { id: "addons", label: "Addons", icon: <AddonsIcon /> },
+    { id: "plugins", label: "Addons de programação", icon: <AddonsIcon /> },
   ] },
   { id: "player", label: "Player", icon: <PlaybackIcon />, sections: [
     { id: "playback", label: "Imagem e vídeo", icon: <PlaybackIcon /> },
     { id: "watching", label: "Episódios e pular", icon: <PlaybackIcon /> },
     { id: "audio", label: "Áudio", icon: <AudioIcon /> },
     { id: "subtitles", label: "Legendas", icon: <SubtitlesIcon /> },
+    { id: "controls", label: "Controles e buffer", icon: <PlaybackIcon /> },
   ] },
   { id: "sources", label: "Fontes e downloads", icon: <AddonsIcon />, sections: [
     { id: "sources", label: "Fontes", icon: <AddonsIcon /> },
     { id: "p2p", label: "Torrent / P2P", icon: <P2pIcon /> },
+    { id: "downloads", label: "Downloads", icon: <AddonsIcon /> },
   ] },
   { id: "services", label: "Serviços", icon: <ServicesIcon />, sections: [
     { id: "servers", label: "Servidores de mídia", icon: <AddonsIcon /> },
@@ -76,6 +84,9 @@ const GROUPS: { id: string; label: string; icon: ReactNode; sections: { id: Sect
 const SECTIONS = GROUPS.flatMap((g) => g.sections);
 const groupOf = (s: Section) => GROUPS.find((g) => g.sections.some((x) => x.id === s))!.id;
 
+/** The page left open, kept while the app runs (a new start opens Início again). */
+const remembered: { section: Section; group: string | null } = { section: "home", group: groupOf("home") };
+
 function Chevron({ open }: { open: boolean }) {
   return (
     <svg className={`nav-chevron ${open ? "open" : ""}`} viewBox="0 0 24 24" width="14" height="14" aria-hidden fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
@@ -90,9 +101,12 @@ const SETTING_KEYWORDS: Partial<Record<Section, string>> = {
   details: "detalhes seções episódios elenco fundo pôster capítulos blur",
   sources: "fontes streams regex automático fallback reutilizar link youtube addons",
   addons: "addon instalar configurar manifest",
+  plugins: "plugins addons de programação repositório scrapers manifest",
   playback: "reprodução vídeo imagem decodificação mpv velocidade",
   watching: "episódios pular próximo episódio threshold assistido buffer cache",
+  controls: "controlos controlos buffer cache segurar acelerar avisos conteúdo atalhos teclado",
   p2p: "torrent p2p engine cache upload",
+  downloads: "downloads pasta downloads baixar arquivo",
   audio: "áudio idioma som volume amplificação downmix canais atraso",
   subtitles: "legendas subtitle legenda estilo sdsh cor tamanho",
   services: "serviços tmdb mdblist debrid torbox discord trakt simkl integrações",
@@ -131,8 +145,13 @@ export function Settings() {
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<ProfileSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>("home");
-  const [openGroup, setOpenGroup] = useState<string | null>(() => groupOf("home"));
+  const [section, setSection] = useState<Section>(remembered.section);
+  const [openGroup, setOpenGroup] = useState<string | null>(remembered.group);
+  const [chooser, setChooser] = useState(chooserOnLaunch);
+  useEffect(() => {
+    remembered.section = section;
+    remembered.group = openGroup;
+  }, [section, openGroup]);
   const choose = (s: Section) => {
     setSection(s);
     setOpenGroup(groupOf(s));
@@ -490,13 +509,17 @@ export function Settings() {
         )}
 
         {section === "account" && <AccountPanel />}
-        {section === "collections" && <CollectionsManager />}
+        {section === "collections" && <CollectionsEditor />}
         {section === "sources" && (
           <div className="settings-group">
             <SourceSettings value={draft.player} addons={[...new Set(view.catalogs.map((c) => c.addonName))].sort()} onChange={player} />
           </div>
         )}
-        {section === "addons" && <><AddonsManager /><PluginsManager /></>}
+        {section === "addons" && <AddonsManager />}
+
+        {section === "plugins" && <PluginsManager />}
+
+        {section === "downloads" && <DownloadsSection />}
 
         {section === "playback" && (
           <div className="settings-group">
@@ -543,6 +566,12 @@ export function Settings() {
           <div className="settings-group">
             <WatchingSettings value={p} onChange={player} />
             <BufferSettings value={p} onChange={player} />
+          </div>
+        )}
+
+        {section === "controls" && (
+          <div className="settings-group">
+            <ControlsSettings value={p} onChange={player} />
           </div>
         )}
 
@@ -875,6 +904,16 @@ export function Settings() {
               <select aria-label={t("Idioma da interface")} value={lang} onChange={(e) => void chooseAppLanguage(e.target.value as Lang)}>
                 {LANGUAGES_UI.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
               </select>
+            </Row>
+            <Row
+              title={t("“Quem está assistindo?” ao abrir")}
+              description={t("Com mais de um perfil, pergunta quem vai assistir sempre que o app abre (vale para este computador).")}
+            >
+              <Toggle
+                label={t("“Quem está assistindo?” ao abrir")}
+                checked={chooser}
+                onChange={(v) => { setChooser(v); setChooserOnLaunch(v); }}
+              />
             </Row>
             <Row title={t("Perfil ativo")} description={t("Cada perfil tem suas próprias configurações, como no Nuvio original.")}>
               <span>{view.profile.name}</span>

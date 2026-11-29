@@ -244,3 +244,95 @@ pub fn item_from_stream(
         updated_at_epoch_ms: now,
     }
 }
+
+// ---------------------------------------------------------------- folder
+
+const SETTINGS_DOC: &str = "downloads-settings";
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct FolderSettings {
+    folder: Option<String>,
+}
+
+/// The folder the user chose for downloads, or the app data dir + /downloads.
+pub fn chosen_folder(store: &AppStore) -> PathBuf {
+    store
+        .read::<FolderSettings>(SETTINGS_DOC)
+        .ok()
+        .flatten()
+        .and_then(|s| s.folder)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| store.dir().join("downloads"))
+}
+
+pub fn set_chosen_folder(store: &AppStore, folder: &Path) -> Result<(), String> {
+    store
+        .write(SETTINGS_DOC, &FolderSettings { folder: Some(folder.display().to_string()) })
+        .map_err(|e| e.to_string())
+}
+
+/// Free bytes on the disk of the path (its first existing parent).
+#[cfg(windows)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let existing = path.ancestors().find(|p| p.exists())?;
+    let mut free = 0u64;
+    // SAFETY: valid string and out pointer.
+    unsafe { GetDiskFreeSpaceExW(&HSTRING::from(existing.as_os_str()), Some(&mut free), None, None) }.ok()?;
+    Some(free)
+}
+
+#[cfg(not(windows))]
+pub fn free_space(_path: &Path) -> Option<u64> {
+    None
+}
+
+/// Windows "choose folder" dialog.
+#[cfg(windows)]
+pub fn choose_folder(owner: isize, start: &Path) -> Option<PathBuf> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+    use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+    // SAFETY: COM calls on this thread, released in order.
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let picked = (|| -> Option<PathBuf> {
+            let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+            let options = dialog.GetOptions().ok()?;
+            dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM).ok()?;
+            let _ = dialog.SetTitle(&HSTRING::from("Escolher a pasta dos downloads do Nuvio Astra"));
+            if let Some(existing) = start.ancestors().find(|p| p.exists()) {
+                if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(existing.as_os_str()), None) {
+                    let _ = dialog.SetFolder(&item);
+                }
+            }
+            dialog.Show(Some(HWND(owner as *mut _))).ok()?;
+            let result = dialog.GetResult().ok()?;
+            let name = result.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            let path = name.to_string().ok();
+            windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+            path.map(PathBuf::from)
+        })();
+        if initialized {
+            CoUninitialize();
+        }
+        picked
+    }
+}
+
+#[cfg(not(windows))]
+pub fn choose_folder(_owner: isize, _start: &Path) -> Option<PathBuf> {
+    None
+}
+
+/// Opens the folder in the system file manager.
+pub fn open_folder(path: &Path) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("explorer").arg(path).spawn();
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(path).spawn();
+}

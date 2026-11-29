@@ -121,6 +121,7 @@ pub fn video_config(settings: &PlayerSettings) -> VideoConfig {
         picture: picture(settings),
         audio_passthrough: settings.audio_passthrough,
         subtitle_codepage: settings.subtitle_codepage.clone(),
+        cache_on_disk: settings.vod_cache_enabled,
     }
 }
 
@@ -207,13 +208,12 @@ pub fn startup_commands(settings: &PlayerSettings, audio: &[String], font: (Stri
         let layout = if settings.audio_output_channels == "2.0" { "stereo" } else { settings.audio_output_channels.as_str() };
         commands.push(PlayerCommand::SetAudioDownmix { layout: layout.to_string() });
     }
-    if settings.buffer_enabled {
-        commands.push(PlayerCommand::SetBuffer {
-            max_seconds: settings.max_buffer_ms as f64 / 1000.0,
-            back_seconds: settings.back_buffer_duration_ms as f64 / 1000.0,
-            max_bytes: settings.target_buffer_size_mb * 1024 * 1024,
-        });
-    }
+    commands.push(PlayerCommand::SetBuffer {
+        max_seconds: if settings.buffer_enabled { settings.max_buffer_ms as f64 / 1000.0 } else { 0.0 },
+        back_seconds: if settings.buffer_enabled { settings.back_buffer_duration_ms as f64 / 1000.0 } else { 0.0 },
+        max_bytes: settings.target_buffer_size_mb * 1024 * 1024,
+        back_bytes: settings.back_buffer_size_mb * 1024 * 1024,
+    });
     commands
 }
 

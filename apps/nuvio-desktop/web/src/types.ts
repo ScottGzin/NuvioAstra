@@ -68,6 +68,20 @@ export interface FolderView {
   backdrop: string | null; logo: string | null;
   sources: FolderSource[]; skippedSources: number;
 }
+/** Settings → Coleções: the editor's shape of a collection (addon catalogs only). */
+export interface EditSource { addonId: string; contentType: string; catalogId: string; genre: string | null; label: string }
+export interface EditFolder {
+  id: string; title: string; coverImage: string | null; coverEmoji: string | null;
+  tileShape: string; hideTitle: boolean; sources: EditSource[]; otherSources: number;
+}
+export interface EditCollection {
+  id: string; title: string; backdrop: string | null; viewMode: string;
+  showAllTab: boolean; pinToTop: boolean; folders: EditFolder[];
+}
+export interface CollectionCatalogOption {
+  addonId: string; addonName: string; contentType: string; catalogId: string; label: string; genres: string[];
+}
+
 export interface CollectionView {
   id: string; title: string; backdrop: string | null; pinToTop: boolean;
   viewMode: "TABBED_GRID" | "ROWS" | "FOLLOW_LAYOUT" | string; showAllTab: boolean;
@@ -127,7 +141,7 @@ export interface PlayerSettings {
   audioPassthrough: boolean; subtitleCodepage: string;
   // Buffer / cache
   bufferEnabled: boolean; minBufferMs: number; maxBufferMs: number; bufferForPlaybackMs: number;
-  bufferForPlaybackAfterRebufferMs: number; backBufferDurationMs: number; targetBufferSizeMb: number;
+  bufferForPlaybackAfterRebufferMs: number; backBufferDurationMs: number; targetBufferSizeMb: number; backBufferSizeMb: number;
   vodCacheEnabled: boolean; vodCacheSizeMode: "auto" | "manual"; vodCacheSizeMb: number;
   librarySource: string; progressSource: string; cards?: CardStyle; appLanguage?: string | null;
 }
@@ -189,7 +203,14 @@ export interface DiscoverPage {
   items: MetaPreview[]; nextSkip: number | null; duplicatePages: number; supportsPagination: boolean;
 }
 
-export interface MetaPerson { name: string; role: string | null; photo: string | null }
+export interface MetaPerson { name: string; role: string | null; photo: string | null; tmdbId?: number | null }
+/** A person's, studio's or network's page from TMDB. */
+export type TmdbEntityKind = "person" | "company" | "network";
+export interface TmdbEntityHeader {
+  kind: TmdbEntityKind; id: number; name: string; image: string | null; description: string | null;
+  subtitle: string | null; facts: string[]; media: string[];
+}
+export interface TmdbEntityPage { header: TmdbEntityHeader; titles: MetaPreview[] }
 export interface MetaVideo {
   id: string; title: string; released: string | null; available: boolean; thumbnail: string | null;
   season: number | null; episode: number | null; overview: string | null;
@@ -201,7 +222,11 @@ export interface MetaDetails {
   ageRating: string | null; status: string | null; runtime: string | null; genres: string[]; director: string[];
   writer: string[]; cast: MetaPerson[]; country: string | null; awards: string | null; language: string | null;
   website: string | null; defaultVideoId: string | null; videos: MetaVideo[];
+  /** Studios (`production_companies`) and networks from TMDB; empty when it is off. */
+  companies?: MetaCompany[]; networks?: MetaCompany[];
 }
+/** A studio (movie) or a network (series) from TMDB. */
+export interface MetaCompany { id: number | null; name: string; logo: string | null }
 
 /** What the details page needs to ask `meta_details`: the addon's own type and id, never guessed. */
 export interface MetaRef { contentType: string; id: string; name: string; resume?: ResumeTarget }
@@ -347,6 +372,10 @@ export interface Channel {
   genres: string[]; addonName: string;
 }
 export interface ChannelList { channels: Channel[]; categories: [string, number][]; failedCatalogs: number }
+/** Live TV → "Listas M3U": a playlist the user added (the address stays in Rust). */
+export interface M3uPlaylist {
+  id: string; name: string; origin: string; channels: number | null; error: string | null;
+}
 
 export interface Chapter { time: number; title: string }
 export interface SubtitleOption { index: number; source: string; language: string; title: string }
@@ -388,7 +417,8 @@ export type PlayerCommand =
   | { type: "setMotion"; motion: MotionName }
   | { type: "setEnhancement"; enhancement: EnhancementName }
   | { type: "setPicture"; picture: PictureSettings }
-  | { type: "setCompare"; active: boolean };
+  | { type: "setCompare"; active: boolean }
+  | { type: "frameStep"; back: boolean };
 export interface PlayerInfo { session: number; libmpvApi: string }
 export interface CssRect { x: number; y: number; width: number; height: number }
 

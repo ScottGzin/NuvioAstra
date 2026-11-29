@@ -13,6 +13,7 @@ import { PinDialog } from "./components/PinDialog";
 import { ProfileMenu } from "./components/ProfileMenu";
 import { ProfileSelection } from "./components/ProfileSelection";
 import { ResumePrompt } from "./components/ResumePrompt";
+import { WhoIsWatching, chooserOnLaunch } from "./components/WhoIsWatching";
 import { Sidebar, type Tab } from "./components/Sidebar";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { FullPlayer } from "./player/FullPlayer";
@@ -24,8 +25,8 @@ import { Library } from "./screens/Library";
 import { resumeTarget } from "./library";
 import { LiveTv } from "./screens/LiveTv";
 import { Search } from "./screens/Search";
-import { Discover } from "./screens/Discover";
 import { Settings } from "./screens/Settings";
+import { TmdbEntity } from "./screens/TmdbEntity";
 import { metaRef, type CollectionView, type FolderView, type HistoryEntry, type MetaPreview, type MetaRef, type ProfilesView } from "./types";
 import { t } from "./i18n";
 
@@ -55,6 +56,8 @@ export function App() {
   const [bootError, setBootError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>("home");
   const [details, setDetails] = useState<MetaRef | null>(null);
+  /** A person's, studio's or network's TMDB page opened from the details. */
+  const [entity, setEntity] = useState<{ kind: "person" | "company" | "network"; id: number; name: string } | null>(null);
   /** Collection folder opened from Home (stays under the details of a title opened from it). */
   const [folder, setFolder] = useState<{ collection: CollectionView; folder: FolderView } | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
@@ -63,7 +66,7 @@ export function App() {
   /** The account screen of the first opening; it waits while a profile is locked. */
   const [welcome, setWelcome] = useState<"unknown" | "waiting" | "open" | "none">("unknown");
   /** The original asks "Who's watching?" on every launch, before opening the last profile. */
-  const [needChooser, setNeedChooser] = useState(true);
+  const [needChooser, setNeedChooser] = useState(chooserOnLaunch);
   const [menu, setMenu] = useState(false);
   const [manage, setManage] = useState(false);
   const [switching, setSwitching] = useState<string | null>(null);
@@ -120,6 +123,7 @@ export function App() {
           setProfileEpoch((e) => e + 1);
           setDetails(null);
           setFolder(null);
+          setEntity(null);
           setOpenError(null);
           api.profilesList().then(setProfiles, () => {});
         } else {
@@ -159,6 +163,7 @@ export function App() {
       if (next !== "tv" && player.session?.view === "embedded") void player.close();
       setDetails(null);
       setFolder(null);
+      setEntity(null);
       setTab(next);
     },
     [player],
@@ -173,6 +178,7 @@ export function App() {
       return;
     }
     setOpenError(null);
+    setEntity(null);
     setDetails(ref);
   }, []);
 
@@ -211,12 +217,38 @@ export function App() {
   // Nothing of the profile is drawn before it is known to be open.
   const starting = (!profiles && !profilesFailed) || welcome === "unknown" || (welcome === "waiting" && !profiles?.locked && !profilesFailed);
   if (starting) return <div className="gate" aria-busy />;
-  if (welcome === "open" || profiles?.locked || needChooser) {
+  if (welcome === "open") {
     return (
       <div className="gate-page">
         <UpdateBanner automatic={appMode === "app"} />
-        {welcome === "open" ? <Welcome onDone={endWelcome} /> : <LockScreen view={profiles!} onOpen={openFromLock} initialMode={needChooser ? "profiles" : "pin"} />}
+        <Welcome onDone={endWelcome} />
       </div>
+    );
+  }
+  // A profile protected by a PIN: the lock screen, with its way to open another profile or account.
+  if (profiles?.locked) {
+    return (
+      <div className="gate-page">
+        <UpdateBanner automatic={appMode === "app"} />
+        <LockScreen view={profiles} onOpen={openFromLock} initialMode="pin" />
+      </div>
+    );
+  }
+  // "Quem está assistindo?" (the desktop app's launch chooser): only when there is more than one
+  // profile; a single-profile install opens straight away.
+  if (needChooser && profiles && profiles.profiles.length > 1) {
+    return (
+      <WhoIsWatching
+        view={profiles}
+        onPick={(index) => {
+          setNeedChooser(false);
+          if (index !== profiles.active) void switchProfile(index);
+        }}
+        onManage={() => {
+          setNeedChooser(false);
+          setManage(true);
+        }}
+      />
     );
   }
 
@@ -259,13 +291,29 @@ export function App() {
             </div>
           )}
           {tab === "search" && <div className="screen" hidden={details !== null}><Search key={dataKey} onOpen={open} /></div>}
-          {tab === "discover" && <div className="screen" hidden={details !== null}><Discover key={dataKey} onOpen={open} /></div>}
           {tab === "tv" && <div className="screen screen-fill"><LiveTv key={dataKey} /></div>}
           {tab === "library" && <div className="screen" hidden={details !== null}><Library key={profileEpoch} onOpen={open} onResume={resume} onOpenEntry={openEntry} /></div>}
           {tab === "settings" && <div className="screen screen-fill" hidden={details !== null}><Settings key={profileEpoch} /></div>}
           {details && (
-            <div className="screen" key={`details-${details.contentType}-${details.id}`}>
-              <Details key={`${details.contentType}/${details.id}/${details.resume?.videoId ?? ""}`} item={details} onBack={() => setDetails(null)} onOpen={open} />
+            <div className="screen" key={`details-${details.contentType}-${details.id}`} hidden={entity !== null}>
+              <Details
+                key={`${details.contentType}/${details.id}/${details.resume?.videoId ?? ""}`}
+                item={details}
+                onBack={() => setDetails(null)}
+                onOpen={open}
+                onEntity={(kind, id, name) => setEntity({ kind, id, name })}
+              />
+            </div>
+          )}
+          {entity && (
+            <div className="screen" key={`entity-${entity.kind}-${entity.id}`}>
+              <TmdbEntity
+                kind={entity.kind}
+                id={entity.id}
+                name={entity.name}
+                onBack={() => setEntity(null)}
+                onOpen={(item) => { setEntity(null); open(item); }}
+              />
             </div>
           )}
         </main>

@@ -18,9 +18,9 @@ import type {
   UpdateStatus,
   P2pStatus,
   TorrentPrepared,
-  AddonPreview, AddonsView, Bootstrap, CatalogPage, CatalogGenres, Channel, ChannelList, CssRect, Details, DiscordActivity, DownloadItem, DownloadRequest, DownloadsFolder, HistoryEntry, HistoryPage, HomeView, LibraryItem,
+  AddonPreview, AddonsView, Bootstrap, CatalogPage, CatalogGenres, Channel, ChannelList, M3uPlaylist, CssRect, Details, DiscordActivity, DownloadItem, DownloadRequest, DownloadsFolder, HistoryEntry, HistoryPage, HomeView, LibraryItem,
   AccountStatus, AvatarItem, PinResult, SyncPreview, PlaybackItem, PlayerCommand, ProfilesView, PlayerInfo, PlayerSnapshot, ProfileSettings, RemoteResume, SearchSection, StreamsSettings, StreamsSettingsView, ServerConnection, ServerLibrary, TorboxStatus, TraktDeviceStart, TrackingCredentialsView, TrackingPollResult, TrackingSyncResult, ShuffleView, SettingsView, StreamGroup, StreamPart,
-  DiscoverPage, DiscoverView, DiscoverCatalog, SearchAddon,
+  DiscoverPage, DiscoverView, DiscoverCatalog, SearchAddon, TmdbEntityPage, EditCollection, CollectionCatalogOption,
   WatchedItem,
   StreamBadgeRules,
   TmdbSettingsInput,
@@ -171,6 +171,14 @@ export const api = {
     invoke<{ animeSkipClientId: string; introDbApiKey: string }>("skip_credentials_set", { animeSkipClientId, introDbApiKey }),
   skipSubmitTiming: (session: number, segmentType: "intro" | "recap" | "outro", start: number, end: number) =>
     invoke<boolean>("skip_submit_timing", { session, segmentType, start, end }),
+  /** The collection editor's collections and the addon catalogs a folder can use. */
+  collectionsEdit: () => invoke<{ collections: EditCollection[]; catalogs: CollectionCatalogOption[] }>("collections_edit"),
+  /** Saves the edited collections (unknown fields kept; TMDB/Trakt sources stay). */
+  async collectionsSave(list: EditCollection[]): Promise<void> {
+    await invoke<void>("collections_save", { collectionsList: list });
+    pageCache.clear();
+    homeListeners.forEach((l) => l());
+  },
   /** Collections editor: the raw document is validated and saved by Rust. */
   collectionsEditorLoad: () => invoke<unknown>("collections_editor_load"),
   collectionsEditorSave: (value: unknown) => invoke<unknown>("collections_editor_save", { value }),
@@ -219,6 +227,10 @@ export const api = {
   streamBadges: () => invoke<StreamBadgeRules>("stream_badge_rules"),
   /** TMDB "More Like This" of a title (empty without a TMDB key or when TMDB does not know it). */
   moreLikeThis: (contentType: string, id: string) => invoke<MetaPreview[]>("more_like_this", { contentType, id }),
+  /** A person's, studio's or network's TMDB page ("their works"). */
+  tmdbEntity: (kind: string, id: number) => invoke<TmdbEntityPage>("tmdb_entity", { kind, id }),
+  tmdbEntityTitles: (kind: string, id: number, media: string, page: number) =>
+    invoke<CatalogPage>("tmdb_entity_titles", { kind, id, media, page }),
   settingsGet: () => invoke<SettingsView>("settings_get"),
   /** Saves and returns what was stored (validated by Rust). `previous`: what was loaded before the
    *  edit, so only the edit is written. `profile`: the one edited. Home changes drop the cached pages. */
@@ -242,6 +254,10 @@ export const api = {
   liveTvChannels: () => invoke<ChannelList>("livetv_channels"),
   /** Imports a public M3U playlist into the current session (for testing without an addon). */
   liveTvImportM3u: (url: string) => invoke<ChannelList>("livetv_import_m3u", { url }),
+  /** Live TV → "Listas M3U" (kept encrypted by Rust). */
+  m3uList: () => invoke<M3uPlaylist[]>("m3u_list"),
+  m3uAdd: (name: string, source: string) => invoke<M3uPlaylist[]>("m3u_add", { name, source }),
+  m3uRemove: (id: string) => invoke<M3uPlaylist[]>("m3u_remove", { id }),
   liveTvFallbackChannels: () => invoke<ChannelList>("livetv_fallback_channels"),
   liveTvFavorites: () => invoke<string[]>("livetv_favorites"),
   liveTvToggleFavorite: (key: string) => invoke<string[]>("livetv_toggle_favorite", { key }),
@@ -317,6 +333,7 @@ export const api = {
   downloadsList: () => invoke<DownloadItem[]>("download_list"),
   downloadsFolder: () => invoke<DownloadsFolder>("downloads_folder"),
   downloadsChooseFolder: () => invoke<DownloadsFolder>("downloads_choose_folder"),
+  downloadsOpenFolder: () => invoke<void>("open_downloads_folder"),
   downloadStart: (request: DownloadRequest) => invoke<DownloadItem>("download_from_stream", { key: request.key, progress: request.playback }),
   downloadPause: (id: string) => invoke<DownloadItem[]>("download_control", { id, action: "pause" }),
   downloadResume: (id: string) => invoke<DownloadItem[]>("download_control", { id, action: "resume" }),

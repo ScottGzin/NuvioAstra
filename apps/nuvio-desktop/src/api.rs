@@ -323,8 +323,10 @@ pub async fn discover_page(
 pub async fn search_stream(app: tauri::AppHandle, state: State<'_, AppState>, query: String, request_id: u64) -> Result<(), String> {
     use tauri::Emitter;
     let loaded = state.addons.loaded().await?;
+    let disabled = state.app_store.profile_settings(loaded.profile).map_err(|e| e.to_string())?.search.disabled_addons;
+    let manifests = search::searched(&loaded.manifests, &disabled);
     let emitter = app.clone();
-    let done = search::search_streamed(&state.addons.client, &loaded.manifests, &query, request_id, move |part| {
+    let done = search::search_streamed(&state.addons.client, &manifests, &query, request_id, move |part| {
         let _ = emitter.emit("search-part", part);
     })
     .await;
@@ -400,7 +402,8 @@ pub async fn meta_details(state: State<'_, AppState>, content_type: String, id: 
 #[tauri::command]
 pub async fn livetv_channels(state: State<'_, AppState>) -> Result<livetv::ChannelList, String> {
     let loaded = state.addons.loaded().await?;
-    Ok(livetv::load(&state.addons.client, &loaded.manifests).await)
+    let list = livetv::load(&state.addons.client, &loaded.manifests).await;
+    Ok(crate::playlists::with_playlists(&state, list, false).await)
 }
 
 /// Seven public Arabic feeds for testing Live TV without a channel addon.
@@ -460,7 +463,8 @@ pub async fn livetv_reload(state: State<'_, AppState>, addon_names: Option<Vec<S
         let _ = state.addons.refresh_one(url).await;
     }
     let loaded = state.addons.loaded().await?;
-    Ok(livetv::load(&state.addons.client, &loaded.manifests).await)
+    let list = livetv::load(&state.addons.client, &loaded.manifests).await;
+    Ok(crate::playlists::with_playlists(&state, list, true).await)
 }
 
 #[tauri::command]
@@ -836,6 +840,38 @@ pub fn collections_editor_load(state: State<'_, AppState>) -> Result<serde_json:
     Ok(collections::stored(&state.app_store, profile))
 }
 
+/// The collection editor (Settings → Coleções): the profile's collections in the editor's shape
+/// and the catalogs of the installed addons a folder can use.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CollectionsEdit {
+    pub collections: Vec<collections::EditCollection>,
+    pub catalogs: Vec<collections::CatalogOption>,
+}
+
+#[tauri::command]
+pub async fn collections_edit(state: State<'_, AppState>) -> Result<CollectionsEdit, String> {
+    state.ensure_unlocked()?;
+    let loaded = state.addons.loaded().await?;
+    let stored = collections::stored(&state.app_store, loaded.profile);
+    Ok(CollectionsEdit {
+        collections: collections::editable(&stored, &loaded.manifests),
+        catalogs: collections::catalog_options(&loaded.manifests),
+    })
+}
+
+/// Saves the edited collections (unknown fields kept) and sends them to the account.
+#[tauri::command]
+pub async fn collections_save(state: State<'_, AppState>, collections_list: Vec<collections::EditCollection>) -> Result<(), String> {
+    state.ensure_unlocked()?;
+    let profile = state.active_profile();
+    let stored = collections::stored(&state.app_store, profile);
+    let next = collections::apply(&stored, &collections_list);
+    state.app_store.set_collections(profile, &next).map_err(|e| e.to_string())?;
+    state.request_sync();
+    Ok(())
+}
+
 #[tauri::command]
 pub fn collections_editor_save(state: State<'_, AppState>, value: serde_json::Value) -> Result<serde_json::Value, String> {
     state.ensure_unlocked()?;
@@ -865,6 +901,49 @@ pub fn download_list(state: State<'_, AppState>) -> Result<Vec<DownloadItem>, St
     Ok(items)
 }
 
+/// Settings → Downloads: the folder the files go to and the space left on its disk.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadsFolderView {
+    folder: String,
+    free_bytes: Option<u64>,
+}
+
+fn downloads_folder_view(state: &AppState) -> DownloadsFolderView {
+    let folder = downloads::chosen_folder(&state.app_store);
+    DownloadsFolderView { free_bytes: downloads::free_space(&folder), folder: folder.display().to_string() }
+}
+
+#[tauri::command]
+pub fn downloads_folder(state: State<'_, AppState>) -> DownloadsFolderView {
+    downloads_folder_view(&state)
+}
+
+/// Native folder picker; the choice is kept for the next downloads (the ones in progress stay
+/// where they are).
+#[tauri::command]
+pub async fn downloads_choose_folder<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, state: State<'_, AppState>) -> Result<DownloadsFolderView, String> {
+    #[cfg(windows)]
+    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or_default();
+    #[cfg(not(windows))]
+    let owner: isize = { let _ = &window; 0 };
+    let start = downloads::chosen_folder(&state.app_store);
+    let picked = tauri::async_runtime::spawn_blocking(move || downloads::choose_folder(owner, &start)).await.map_err(|e| e.to_string())?;
+    if let Some(path) = picked {
+        downloads::set_chosen_folder(&state.app_store, &path)?;
+    }
+    Ok(downloads_folder_view(&state))
+}
+
+/// "Abrir pasta": the downloads folder in Explorer.
+#[tauri::command]
+pub fn open_downloads_folder(state: State<'_, AppState>) -> Result<(), String> {
+    let folder = downloads::chosen_folder(&state.app_store);
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    downloads::open_folder(&folder);
+    Ok(())
+}
+
 /// Queues a direct stream for download. The URL and headers stay in Rust; the UI sends only the
 /// opaque stream key and the playback identity.
 #[tauri::command]
@@ -884,7 +963,7 @@ pub fn download_from_stream(
     let existing = state.app_store.downloads(profile).map_err(|e| e.to_string())?;
     let item = downloads::item_from_stream(profile, &stream, &url, &progress, &existing);
     // Same logical content replaces the previous download (with its files).
-    let dir = state.app_store.dir().join("downloads");
+    let dir = downloads::chosen_folder(&state.app_store);
     let replaced: Vec<DownloadItem> = existing.iter().filter(|old| old.logical_content_key() != item.logical_content_key()).cloned().collect();
     for old in existing.iter().filter(|old| old.logical_content_key() == item.logical_content_key()) {
         state.downloads.cancel(&old.id);
@@ -902,7 +981,7 @@ pub fn download_from_stream(
 pub fn download_control(state: State<'_, AppState>, id: String, action: String) -> Result<Vec<DownloadItem>, String> {
     state.ensure_unlocked()?;
     let profile = state.active_profile();
-    let dir = state.app_store.dir().join("downloads");
+    let dir = downloads::chosen_folder(&state.app_store);
     match action.as_str() {
         "pause" => {
             state.downloads.cancel(&id);
@@ -1270,6 +1349,44 @@ pub async fn more_like_this(state: State<'_, AppState>, content_type: String, id
     Ok(items)
 }
 
+/// A person's, studio's or network's TMDB page (header + titles).
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityPage {
+    header: tmdb::EntityHeader,
+    titles: Vec<MetaPreview>,
+}
+
+#[tauri::command]
+pub async fn tmdb_entity(state: State<'_, AppState>, kind: String, id: i64) -> Result<EntityPage, String> {
+    let loaded = state.addons.loaded().await?;
+    let access = tmdb::access(&state.app_store, loaded.profile).ok_or("Configure o TMDB para ver esta pagina.")?;
+    let kind = kind.trim().to_lowercase();
+    match kind.as_str() {
+        "person" => {
+            let (header, titles) = tmdb::person_page(&state.addons.client, &access, id).await?;
+            Ok(EntityPage { header, titles })
+        }
+        "company" | "network" => Ok(EntityPage {
+            header: tmdb::company_header(&state.addons.client, &access, &kind, id).await?,
+            titles: Vec::new(),
+        }),
+        _ => Err("Tipo de pagina TMDB invalido.".into()),
+    }
+}
+
+#[tauri::command]
+pub async fn tmdb_entity_titles(state: State<'_, AppState>, kind: String, id: i64, media: String, page: u32) -> Result<nuvio_core::catalog::CatalogPage, String> {
+    let loaded = state.addons.loaded().await?;
+    let access = tmdb::access(&state.app_store, loaded.profile).ok_or("Configure o TMDB para ver esta pagina.")?;
+    let kind = kind.trim().to_lowercase();
+    if kind == "person" {
+        return Err("Pessoas nao tem paginas de titulos.".into());
+    }
+    let media = if media.trim().eq_ignore_ascii_case("series") { tmdb::MediaType::Tv } else { tmdb::MediaType::Movie };
+    tmdb::company_titles(&state.addons.client, &access, &kind, id, media, page).await
+}
+
 /// Badge rules imported in the original app for the active profile (read only). Empty when it never
 /// imported a set: the sources still show each addon's own text.
 #[tauri::command]
@@ -1313,6 +1430,9 @@ pub fn streams_settings_set(state: State<'_, AppState>, settings: nuvio_store::s
 /// no prefetch). The UI then plays the chosen stream key with `stream_play`.
 #[tauri::command]
 pub async fn livetv_resolve(state: State<'_, AppState>, key: String) -> Result<Vec<StreamGroup>, String> {
+    if let Some(result) = crate::playlists::resolve(&state, &key) {
+        return result;
+    }
     if let Some(url) = livetv::resolve_m3u(&key) {
         let name = key.split('|').nth(2).unwrap_or("M3U").to_string();
         let entry = state.streams.put_direct(&key, &name, &url);

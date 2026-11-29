@@ -92,19 +92,6 @@ export function WatchingSettings({ value: p, onChange }: { value: PlayerSettings
       <Row title={t("Títulos dos capítulos")} description={t("Mostra o nome do capítulo quando o vídeo os traz.")}>
         <Toggle label={t("Títulos dos capítulos")} checked={p.chapterTitleEnabled} onChange={(v) => onChange((x) => ({ ...x, chapterTitleEnabled: v }))} />
       </Row>
-      <Row title={t("Segurar para acelerar")} description={t("Segure o botão de avanço no player para reproduzir mais rápido.")}>
-        <Toggle label={t("Segurar para acelerar")} checked={p.holdToSpeedEnabled} onChange={(v) => onChange((x) => ({ ...x, holdToSpeedEnabled: v }))} />
-      </Row>
-      {p.holdToSpeedEnabled && (
-        <Row title={t("Velocidade ao segurar")}>
-          <select aria-label={t("Velocidade ao segurar")} value={p.holdToSpeedValue} onChange={(e) => onChange((x) => ({ ...x, holdToSpeedValue: Number(e.target.value) }))}>
-            {[1, 1.5, 2, 2.5, 3, 3.5, 4].map((speed) => <option key={speed} value={speed}>{speed}×</option>)}
-          </select>
-        </Row>
-      )}
-      <Row title={t("Avisos de conteúdo")} description={t("Mostra o guia parental quando disponível para o título.")}>
-        <Toggle label={t("Avisos de conteúdo")} checked={p.showParentalGuide} onChange={(v) => onChange((x) => ({ ...x, showParentalGuide: v }))} />
-      </Row>
 
       <h3 className="settings-subhead">{t("Áudio e legendas avançados")}</h3>
       <Row title={t("Passagem de áudio (passthrough)")} description={t("Envia AC3, E-AC3, DTS, DTS-HD e TrueHD diretos para o recetor. Se o equipamento não aceitar, o mpv volta a PCM.")}>

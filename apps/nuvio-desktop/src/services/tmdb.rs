@@ -9,7 +9,7 @@
 //! `COLLECTION`, `PERSON` and `DIRECTOR` sources are still skipped by `collections`.
 
 use nuvio_core::catalog::{CatalogPage, MetaPreview, PosterShape};
-use nuvio_core::meta::{MetaDetails, MetaPerson, MetaTrailer};
+use nuvio_core::meta::{MetaCompany, MetaDetails, MetaPerson, MetaTrailer};
 use nuvio_core::client::AddonClient;
 use nuvio_store::nextgen::AppStore;
 use nuvio_store::{default_legacy_data_dir, LegacyStore};
@@ -105,6 +105,9 @@ pub struct Settings {
     pub use_credits: bool,
     pub use_episodes: bool,
     pub use_trailers: bool,
+    /// Studios (`production_companies`) and networks shown on the details page.
+    pub use_productions: bool,
+    pub use_networks: bool,
 }
 
 impl Default for Settings {
@@ -121,6 +124,8 @@ impl Default for Settings {
             use_credits: true,
             use_episodes: true,
             use_trailers: true,
+            use_productions: true,
+            use_networks: true,
         }
     }
 }
@@ -139,6 +144,8 @@ pub struct SettingsView {
     pub use_credits: bool,
     pub use_episodes: bool,
     pub use_trailers: bool,
+    pub use_productions: bool,
+    pub use_networks: bool,
     /// A key is available (Astra's own or the original app's).
     pub api_key_set: bool,
     /// The key in use came from the Nuvio account (`provider-credentials`).
@@ -162,6 +169,8 @@ pub struct SettingsInput {
     pub use_credits: bool,
     pub use_episodes: bool,
     pub use_trailers: bool,
+    pub use_productions: bool,
+    pub use_networks: bool,
 }
 
 impl Default for SettingsInput {
@@ -178,6 +187,8 @@ impl Default for SettingsInput {
             use_credits: true,
             use_episodes: true,
             use_trailers: true,
+            use_productions: true,
+            use_networks: true,
         }
     }
 }
@@ -233,6 +244,8 @@ pub fn update(store: &AppStore, profile: i64, input: SettingsInput) -> Result<Se
     next.use_credits = input.use_credits;
     next.use_episodes = input.use_episodes;
     next.use_trailers = input.use_trailers;
+    next.use_productions = input.use_productions;
+    next.use_networks = input.use_networks;
     next.language = input.language.trim().to_string();
     if let Some(key) = input.api_key {
         next.api_key = key.trim().to_string();
@@ -278,6 +291,8 @@ pub fn view(store: &AppStore, profile: i64) -> SettingsView {
         use_credits: settings.use_credits,
         use_episodes: settings.use_episodes,
         use_trailers: settings.use_trailers,
+        use_productions: settings.use_productions,
+        use_networks: settings.use_networks,
         api_key_set: own || account.is_some() || original_key,
         api_key_from_account,
         api_key_from_original,
@@ -457,7 +472,7 @@ struct CollectionResponse {
     parts: Option<Vec<DiscoverItem>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Default)]
 struct PersonResponse {
     cast: Option<Vec<DiscoverItem>>,
     crew: Option<Vec<DiscoverItem>>,
@@ -753,6 +768,8 @@ struct Enrichment {
     writer: Vec<String>,
     cast: Vec<MetaPerson>,
     trailers: Vec<MetaTrailer>,
+    companies: Vec<MetaCompany>,
+    networks: Vec<MetaCompany>,
     episodes: HashMap<(i64, i64), EpisodeInfo>,
 }
 
@@ -784,6 +801,10 @@ struct TitleResponse {
     original_language: Option<String>,
     #[serde(default)]
     genres: Vec<Named>,
+    #[serde(default)]
+    production_companies: Vec<CompanyJson>,
+    #[serde(default)]
+    networks: Vec<CompanyJson>,
     credits: Option<Credits>,
     aggregate_credits: Option<AggregateCredits>,
     images: Option<Images>,
@@ -803,6 +824,13 @@ struct Country {
 }
 
 #[derive(Debug, Deserialize, Default)]
+struct CompanyJson {
+    id: Option<i64>,
+    name: Option<String>,
+    logo_path: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
 struct Spoken {
     english_name: Option<String>,
     name: Option<String>,
@@ -818,6 +846,7 @@ struct Credits {
 
 #[derive(Debug, Deserialize, Default)]
 struct CastMember {
+    id: Option<i64>,
     name: Option<String>,
     character: Option<String>,
     profile_path: Option<String>,
@@ -839,6 +868,7 @@ struct AggregateCredits {
 
 #[derive(Debug, Deserialize, Default)]
 struct AggregateCast {
+    id: Option<i64>,
     name: Option<String>,
     profile_path: Option<String>,
     #[serde(default)]
@@ -944,6 +974,12 @@ fn cache() -> &'static Mutex<HashMap<String, Arc<Enrichment>>> {
     ENRICHMENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// A studio or network of the details payload; the logo comes back as a full TMDB URL.
+fn company(c: &CompanyJson) -> Option<MetaCompany> {
+    let name = non_blank(c.name.as_ref())?;
+    Some(MetaCompany { id: c.id, name, logo: image_url(c.logo_path.as_deref(), "w300") })
+}
+
 /// Builds the enrichment from a details payload (`append_to_response` credits/images/videos/
 /// ratings). Pure, so the mapping is tested without the network.
 fn parse_enrichment(payload: &str, media: MediaType, language: &str) -> Option<Enrichment> {
@@ -972,6 +1008,8 @@ fn parse_enrichment(payload: &str, media: MediaType, language: &str) -> Option<E
             .next()
             .or_else(|| non_blank(body.original_language.as_ref())),
         age_rating: age_rating(&body, media, language),
+        companies: body.production_companies.iter().filter_map(company).collect(),
+        networks: body.networks.iter().filter_map(company).collect(),
         ..Default::default()
     };
     let (director, writer, cast) = match (body.credits.as_ref(), body.aggregate_credits.as_ref()) {
@@ -1060,6 +1098,7 @@ fn credits_parts(credits: &Credits) -> (Vec<String>, Vec<String>, Vec<MetaPerson
                 name: non_blank(c.name.as_ref())?,
                 role: non_blank(c.character.as_ref()),
                 photo: image_url(c.profile_path.as_deref(), "w185"),
+                tmdb_id: c.id,
             })
         })
         .collect();
@@ -1088,6 +1127,7 @@ fn aggregate_parts(credits: &AggregateCredits) -> (Vec<String>, Vec<String>, Vec
                 name: non_blank(c.name.as_ref())?,
                 role: c.roles.first().and_then(|r| non_blank(r.character.as_ref())),
                 photo: image_url(c.profile_path.as_deref(), "w185"),
+                tmdb_id: c.id,
             })
         })
         .collect();
@@ -1186,6 +1226,12 @@ fn apply_enrichment(meta: &mut MetaDetails, enrichment: &Enrichment, settings: &
     if settings.use_trailers && !enrichment.trailers.is_empty() {
         meta.trailers = enrichment.trailers.clone();
     }
+    if settings.use_productions {
+        meta.companies = enrichment.companies.clone();
+    }
+    if settings.use_networks {
+        meta.networks = enrichment.networks.clone();
+    }
     if settings.use_episodes {
         for video in &mut meta.videos {
             let (Some(season), Some(episode)) = (video.season, video.episode) else { continue };
@@ -1282,6 +1328,146 @@ async fn fetch_enrichment_for(
         guard.insert(key, enrichment.clone());
     }
     Some(enrichment)
+}
+
+
+// ---------------------------------------------------------------- person, studio, network pages
+
+/// Header of a person, studio or network page.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityHeader {
+    pub kind: String,
+    pub id: i64,
+    pub name: String,
+    pub image: Option<String>,
+    pub description: Option<String>,
+    /// Person: "Atuacao", "Direcao"; studio/network: the country.
+    pub subtitle: Option<String>,
+    /// Person: birth date and place.
+    pub facts: Vec<String>,
+    /// Media types that have titles (`movie`, `series`).
+    pub media: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+struct PersonDetailsJson {
+    name: Option<String>,
+    biography: Option<String>,
+    birthday: Option<String>,
+    deathday: Option<String>,
+    place_of_birth: Option<String>,
+    profile_path: Option<String>,
+    known_for_department: Option<String>,
+    combined_credits: Option<PersonResponse>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(default)]
+struct CompanyDetailsJson {
+    name: Option<String>,
+    description: Option<String>,
+    logo_path: Option<String>,
+    origin_country: Option<String>,
+    headquarters: Option<String>,
+}
+
+async fn entity_json<T: serde::de::DeserializeOwned>(client: &AddonClient, access: &Access, endpoint: &str, query: &[(String, String)]) -> Result<T, String> {
+    let payload = client.get_text(&tmdb_url(access, endpoint, query), false).await.map_err(|e| e.to_string())?;
+    serde_json::from_str(&payload).map_err(|e| e.to_string())
+}
+
+fn department(value: Option<&str>) -> Option<String> {
+    Some(
+        match value? {
+            "Acting" => "Atuacao",
+            "Directing" => "Direcao",
+            "Writing" => "Roteiro",
+            "Production" => "Producao",
+            "Sound" => "Som",
+            "Camera" => "Fotografia",
+            "Editing" => "Edicao",
+            "Creator" => "Criacao",
+            other => return Some(other.to_string()),
+        }
+        .to_string(),
+    )
+}
+
+/// A person's page: the header and all their titles (cast credits), most voted first.
+pub async fn person_page(client: &AddonClient, access: &Access, id: i64) -> Result<(EntityHeader, Vec<MetaPreview>), String> {
+    let query = vec![
+        ("language".to_string(), access.language.clone()),
+        ("append_to_response".to_string(), "combined_credits".to_string()),
+    ];
+    let body: PersonDetailsJson = entity_json(client, access, &format!("person/{id}"), &query).await?;
+    let credits = body.combined_credits.unwrap_or_default();
+    let items: Vec<(MetaPreview, i64)> = credits
+        .cast
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|c| c.to_credit_preview(c.media()).map(|p| (p, c.vote_count.unwrap_or(0))))
+        .collect();
+    let titles = sort_items(dedupe_votes(items), Some("vote_count.desc"));
+    let mut facts = Vec::new();
+    if let Some(b) = non_blank(body.birthday.as_ref()) {
+        facts.push(match non_blank(body.place_of_birth.as_ref()) {
+            Some(place) => format!("{b} - {place}"),
+            None => b,
+        });
+    }
+    if let Some(d) = non_blank(body.deathday.as_ref()) {
+        facts.push(format!("+ {d}"));
+    }
+    let mut media: Vec<String> = Vec::new();
+    for title in &titles {
+        if !media.contains(&title.content_type) {
+            media.push(title.content_type.clone());
+        }
+    }
+    Ok((
+        EntityHeader {
+            kind: "person".into(),
+            id,
+            name: non_blank(body.name.as_ref()).unwrap_or_else(|| format!("TMDB {id}")),
+            image: image_url(body.profile_path.as_deref(), "w500"),
+            description: non_blank(body.biography.as_ref()),
+            subtitle: department(body.known_for_department.as_deref()),
+            facts,
+            media,
+        },
+        titles,
+    ))
+}
+
+/// A studio's or network's page header.
+pub async fn company_header(client: &AddonClient, access: &Access, kind: &str, id: i64) -> Result<EntityHeader, String> {
+    let endpoint = if kind == "network" { format!("network/{id}") } else { format!("company/{id}") };
+    let query = vec![("language".to_string(), access.language.clone())];
+    let body: CompanyDetailsJson = entity_json(client, access, &endpoint, &query).await?;
+    Ok(EntityHeader {
+        kind: kind.into(),
+        id,
+        name: non_blank(body.name.as_ref()).unwrap_or_else(|| format!("TMDB {id}")),
+        image: image_url(body.logo_path.as_deref(), "w500"),
+        description: non_blank(body.description.as_ref()),
+        subtitle: non_blank(body.headquarters.as_ref()).or_else(|| non_blank(body.origin_country.as_ref())),
+        facts: Vec::new(),
+        media: if kind == "network" { vec!["series".into()] } else { vec!["movie".into(), "series".into()] },
+    })
+}
+
+/// One page of a studio's or network's titles (discover, most popular first).
+pub async fn company_titles(client: &AddonClient, access: &Access, kind: &str, id: i64, media: MediaType, page: u32) -> Result<CatalogPage, String> {
+    let source = Source {
+        source_type: if kind == "network" { "NETWORK".into() } else { "COMPANY".into() },
+        media_type: if kind == "network" { MediaType::Tv } else { media },
+        sort_by: None,
+        tmdb_id: Some(id),
+        filters: Filters::default(),
+    };
+    crate::services::tmdb::page(client, access, &source, page).await
 }
 
 #[cfg(test)]
@@ -1490,6 +1676,8 @@ mod tests {
             default_video_id: None,
             videos: Vec::new(),
             trailers: Vec::new(),
+            companies: Vec::new(),
+            networks: Vec::new(),
         }
     }
 

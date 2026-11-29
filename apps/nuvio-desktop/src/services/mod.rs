@@ -14,6 +14,7 @@ pub mod fonts;
 pub mod home;
 pub mod language_aliases;
 pub mod livetv;
+pub mod m3u;
 pub mod matches;
 pub mod meta;
 pub mod mdblist;

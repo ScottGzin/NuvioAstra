@@ -1,7 +1,7 @@
 // Full-screen profile picker ("Who's watching?"), matching the original app: brand wordmark, one
 // row of avatars, and a Manage Profiles button that toggles the edit badges and the Add Profile card.
 
-import { useState } from "react";
+import { useState, type CSSProperties } from "react";
 import { api, errorText } from "../api";
 import type { ProfileInfo, ProfilesView } from "../types";
 import { t } from "../i18n";
@@ -54,7 +54,11 @@ export function ProfileSelection({ view: initial, onOpen, initialManage, onDone,
 
   return (
     <div className="profile-gate" data-testid="profile-gate">
-      <div className="profile-gate-bg" style={{ background: hovered ? colorOf(hovered) : undefined }} aria-hidden />
+      <div
+        className="profile-gate-bg"
+        style={{ "--gate-tint": hovered ? colorOf(hovered) : "transparent" } as CSSProperties}
+        aria-hidden
+      />
       <div className="profile-gate-content">
         <img className="profile-gate-logo" src="/nuvio-astra-128.png" alt="Nuvio Astra" />
         <h1>{t("Quem está assistindo?")}</h1>

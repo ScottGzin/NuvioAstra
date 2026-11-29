@@ -428,6 +428,195 @@ pub fn views(value: &Value, manifests: &[AddonManifest], show_catalog_type: bool
         .collect()
 }
 
+
+// ---------------------------------------------------------------- collection editor
+
+// The stored JSON is edited in place: fields Astra does not know stay as they were, and TMDB/Trakt
+// sources are kept untouched behind the addon catalogs edited here.
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EditSource {
+    pub addon_id: String,
+    pub content_type: String,
+    pub catalog_id: String,
+    pub genre: Option<String>,
+    /// Display only (filled when listed).
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EditFolder {
+    pub id: String,
+    pub title: String,
+    pub cover_image: Option<String>,
+    pub cover_emoji: Option<String>,
+    /// poster, landscape or square.
+    pub tile_shape: String,
+    pub hide_title: bool,
+    pub sources: Vec<EditSource>,
+    /// TMDB / Trakt sources kept as they are (not editable here).
+    #[serde(default)]
+    pub other_sources: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EditCollection {
+    pub id: String,
+    pub title: String,
+    pub backdrop: Option<String>,
+    /// TABBED_GRID or ROWS.
+    pub view_mode: String,
+    pub show_all_tab: bool,
+    pub pin_to_top: bool,
+    pub folders: Vec<EditFolder>,
+}
+
+fn is_addon_source(source: &StoredSource) -> bool {
+    let provider = clean(&source.provider).unwrap_or_else(|| "addon".into());
+    !(provider.eq_ignore_ascii_case("tmdb") || provider.eq_ignore_ascii_case("trakt"))
+}
+
+/// The stored collections in the editor's shape.
+pub fn editable(value: &Value, manifests: &[AddonManifest]) -> Vec<EditCollection> {
+    parse(value)
+        .into_iter()
+        .map(|c| EditCollection {
+            folders: c
+                .folders
+                .iter()
+                .map(|f| {
+                    let list = if f.sources.is_empty() { &f.catalog_sources } else { &f.sources };
+                    let (addon, other): (Vec<&StoredSource>, Vec<&StoredSource>) = list.iter().partition(|s| is_addon_source(s));
+                    EditFolder {
+                        id: f.id.clone(),
+                        title: f.title.clone(),
+                        cover_image: clean(&f.cover_image_url),
+                        cover_emoji: clean(&f.cover_emoji),
+                        tile_shape: f.tile_shape.clone(),
+                        hide_title: f.hide_title,
+                        other_sources: other.len(),
+                        sources: addon
+                            .into_iter()
+                            .filter_map(|s| {
+                                let (addon_id, content_type, catalog_id) = (clean(&s.addon_id)?, clean(&s.content_type)?, clean(&s.catalog_id)?);
+                                let label = resolve_catalog(manifests, &addon_id, &content_type, &catalog_id)
+                                    .map(|(m, cat)| format!("{} · {} ({})", cat.name, media_type_label(&cat.content_type), m.name))
+                                    .unwrap_or_else(|| format!("{catalog_id} ({addon_id})"));
+                                Some(EditSource { addon_id, content_type, catalog_id, genre: genre_of(&s.genre), label })
+                            })
+                            .collect(),
+                    }
+                })
+                .collect(),
+            id: c.id,
+            title: c.title,
+            backdrop: clean(&c.backdrop_image_url),
+            view_mode: c.view_mode,
+            show_all_tab: c.show_all_tab,
+            pin_to_top: c.pin_to_top,
+        })
+        .collect()
+}
+
+fn set(obj: &mut serde_json::Map<String, Value>, key: &str, value: Value) {
+    obj.insert(key.to_string(), value);
+}
+
+fn text_or_null(v: &Option<String>) -> Value {
+    v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map_or(Value::Null, |s| Value::String(s.to_string()))
+}
+
+/// The stored JSON with the editor's collections, in the editor's order. Ids not in `edits` are
+/// removed; new ids are added; unknown fields of the existing ones are kept.
+pub fn apply(value: &Value, edits: &[EditCollection]) -> Value {
+    let old: Vec<Value> = value.as_array().cloned().unwrap_or_default();
+    let find = |list: &[Value], id: &str| list.iter().find(|v| v.get("id").and_then(Value::as_str) == Some(id)).cloned();
+    let out: Vec<Value> = edits
+        .iter()
+        .filter(|c| !c.id.trim().is_empty())
+        .map(|c| {
+            let mut obj = find(&old, &c.id).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+            let old_folders: Vec<Value> = obj.get("folders").and_then(Value::as_array).cloned().unwrap_or_default();
+            set(&mut obj, "id", Value::String(c.id.clone()));
+            set(&mut obj, "title", Value::String(c.title.trim().to_string()));
+            set(&mut obj, "backdropImageUrl", text_or_null(&c.backdrop));
+            set(&mut obj, "viewMode", Value::String(if c.view_mode == "ROWS" { "ROWS".into() } else { "TABBED_GRID".into() }));
+            set(&mut obj, "showAllTab", Value::Bool(c.show_all_tab));
+            set(&mut obj, "pinToTop", Value::Bool(c.pin_to_top));
+            let folders: Vec<Value> = c
+                .folders
+                .iter()
+                .filter(|f| !f.id.trim().is_empty())
+                .map(|f| {
+                    let mut fo = find(&old_folders, &f.id).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+                    let previous: Vec<Value> = fo
+                        .get("sources")
+                        .and_then(Value::as_array)
+                        .filter(|a| !a.is_empty())
+                        .or_else(|| fo.get("catalogSources").and_then(Value::as_array))
+                        .cloned()
+                        .unwrap_or_default();
+                    // TMDB / Trakt sources stay, after the addon catalogs.
+                    let kept: Vec<Value> = previous
+                        .into_iter()
+                        .filter(|v| serde_json::from_value::<StoredSource>(v.clone()).is_ok_and(|s| !is_addon_source(&s)))
+                        .collect();
+                    let mut sources: Vec<Value> = f
+                        .sources
+                        .iter()
+                        .map(|s| serde_json::json!({ "provider": "addon", "addonId": s.addon_id, "type": s.content_type, "catalogId": s.catalog_id, "genre": s.genre }))
+                        .collect();
+                    sources.extend(kept);
+                    set(&mut fo, "id", Value::String(f.id.clone()));
+                    set(&mut fo, "title", Value::String(f.title.trim().to_string()));
+                    set(&mut fo, "coverImageUrl", text_or_null(&f.cover_image));
+                    set(&mut fo, "coverEmoji", text_or_null(&f.cover_emoji));
+                    set(&mut fo, "tileShape", Value::String(match f.tile_shape.as_str() { "landscape" | "square" => f.tile_shape.clone(), _ => "poster".into() }));
+                    set(&mut fo, "hideTitle", Value::Bool(f.hide_title));
+                    set(&mut fo, "sources", Value::Array(sources));
+                    set(&mut fo, "catalogSources", Value::Array(Vec::new()));
+                    Value::Object(fo)
+                })
+                .collect();
+            set(&mut obj, "folders", Value::Array(folders));
+            Value::Object(obj)
+        })
+        .collect();
+    Value::Array(out)
+}
+
+/// A catalog of the installed addons that a folder can use.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogOption {
+    pub addon_id: String,
+    pub addon_name: String,
+    pub content_type: String,
+    pub catalog_id: String,
+    pub label: String,
+    pub genres: Vec<String>,
+}
+
+pub fn catalog_options(manifests: &[AddonManifest]) -> Vec<CatalogOption> {
+    manifests
+        .iter()
+        .flat_map(|m| {
+            m.catalogs.iter().filter(|c| !c.extra.iter().any(|e| e.name == "search" && e.is_required)).map(move |c| CatalogOption {
+                addon_id: m.id.clone(),
+                addon_name: m.name.clone(),
+                content_type: c.content_type.clone(),
+                catalog_id: c.id.clone(),
+                label: format!("{} · {}", c.name, media_type_label(&c.content_type)),
+                genres: c.extra.iter().find(|e| e.name == "genre").map(|e| e.options.clone()).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

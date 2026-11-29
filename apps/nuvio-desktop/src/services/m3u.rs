@@ -161,6 +161,7 @@ pub fn channels(playlist: &Playlist, entries: &[Entry]) -> Vec<Channel> {
             logo: e.logo.clone().filter(|l| l.starts_with("http")),
             genres: e.group.clone().into_iter().collect(),
             addon_name: playlist.name.clone(),
+            url: None,
         })
         .collect()
 }

@@ -20,7 +20,7 @@ import { PosterCard } from "../components/PosterCard";
 import { ResultRow } from "../components/ResultRow";
 import { useWhenVisible } from "../components/useInView";
 import { invoke, listen } from "../tauri";
-import type { DiscoverSource, DiscoverView, MetaPreview, SearchSection } from "../types";
+import type { DiscoverSource, DiscoverView, MetaPreview, SearchAddon, SearchSection } from "../types";
 import { addonLabel, localizeCatalogTitle, mediaTypeLabel, t } from "../i18n";
 
 interface Props {
@@ -95,16 +95,98 @@ function resolveGenre(source: DiscoverSource, requested: string): string {
   return source.defaultGenre ?? "";
 }
 
+/** "Pesquisar em": button with the count of addons searched and a list to turn each on or off. */
+function SearchAddons({ addons, onToggle }: { addons: SearchAddon[]; onToggle(key: string | null, enabled: boolean): void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: Event) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close, true);
+    window.addEventListener("keydown", close, true);
+    return () => {
+      window.removeEventListener("pointerdown", close, true);
+      window.removeEventListener("keydown", close, true);
+    };
+  }, [open]);
+  if (addons.length < 2) return null;
+  const on = addons.filter((a) => a.enabled).length;
+  return (
+    <div className="search-addons" ref={box}>
+      <button
+        className={`search-addons-btn ${on < addons.length ? "filtered" : ""}`}
+        onClick={() => setOpen((o) => !o)}
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        data-testid="search-addons"
+        title={t("Escolher em quais addons pesquisar")}
+      >
+        <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M4 5h16l-6 7.5V19l-4 1.5v-8z" /></svg>
+        <span>{on === addons.length ? t("Todos os addons") : t("{on} de {total} addons", { on, total: addons.length })}</span>
+      </button>
+      {open && (
+        <div className="search-addons-pop" role="dialog" aria-label={t("Pesquisar em")} data-testid="search-addons-pop">
+          <div className="search-addons-head">
+            <b>{t("Pesquisar em")}</b>
+            {on < addons.length && (
+              <button className="link" onClick={() => onToggle(null, true)}>{t("Marcar todos")}</button>
+            )}
+          </div>
+          {addons.map((a) => (
+            <label key={a.key} className="search-addon" data-addon={a.name}>
+              <input type="checkbox" checked={a.enabled} onChange={(e) => onToggle(a.key, e.target.checked)} />
+              {a.logo ? <img src={a.logo} alt="" /> : <span className="search-addon-logo" aria-hidden>{a.name.slice(0, 1)}</span>}
+              <span className="search-addon-text">
+                <span>{a.name}</span>
+                <small className="muted">{a.catalogs.map((c) => t(c)).join(" · ")}</small>
+              </span>
+            </label>
+          ))}
+          <p className="muted small">{t("Só os addons marcados são consultados na pesquisa deste perfil.")}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function Search({ onOpen }: Props) {
   const [query, setQuery] = useState(lastQuery);
   const [result, setResult] = useState<Result | null>(() => cache.get(lastQuery.trim()) ?? null);
   const [preview, setPreview] = useState<{ order: number; section: SearchSection }[] | null>(null);
   const [history, setHistory] = useState<string[]>(loadHistory);
+  const [addons, setAddons] = useState<SearchAddon[]>([]);
+  const [scope, setScope] = useState(0);
   const requestId = useRef(0);
   const pending = useRef<{ id: number; q: string; epoch: number; parts: Part[] } | null>(null);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => input.current?.focus(), []);
+
+  // Addons that have search catalogs ("Pesquisar em"), kept per profile on this computer.
+  useEffect(() => {
+    let alive = true;
+    api.searchAddons().then((list) => alive && setAddons(list), () => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const noneSearched = addons.length > 0 && addons.every((a) => !a.enabled);
+  /** One addon on/off; `key` null: every addon on ("Marcar todos"), saved one after the other. */
+  const toggleAddon = async (key: string | null, enabled: boolean) => {
+    const keys = key === null ? addons.filter((a) => !a.enabled).map((a) => a.key) : [key];
+    setAddons((list) => list.map((a) => (keys.includes(a.key) ? { ...a, enabled } : a)));
+    try {
+      let list: SearchAddon[] = [];
+      for (const k of keys) list = await api.searchAddonSet(k, enabled);
+      setAddons(list);
+    } catch {
+      api.searchAddons().then(setAddons, () => {});
+    }
+    cache.clear();
+    setScope((n) => n + 1);
+  };
 
   const addHistory = (q: string) => {
     const t = q.trim();
@@ -155,7 +237,7 @@ export function Search({ onOpen }: Props) {
   useEffect(() => {
     const q = query.trim();
     lastQuery = query;
-    if (q.length < 2) {
+    if (q.length < 2 || noneSearched) {
       pending.current = null;
       setResult(null);
       setPreview(null);
@@ -182,7 +264,8 @@ export function Search({ onOpen }: Props) {
       });
     }, DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [query]);
+    // `scope`: the addons asked changed ("Pesquisar em"), so the answers are asked again.
+  }, [query, scope, noneSearched]);
 
   // A search left on screen for a moment with results goes to the history.
   useEffect(() => {
@@ -194,7 +277,7 @@ export function Search({ onOpen }: Props) {
   }, [result]);
 
   const shown = result?.sections.length ? result.sections : preview ?? [];
-  const loading = query.trim().length >= 2 && !result?.done;
+  const loading = query.trim().length >= 2 && !result?.done && !noneSearched;
   const open = (item: MetaPreview) => {
     addHistory(query);
     onOpen(item);
@@ -229,14 +312,15 @@ export function Search({ onOpen }: Props) {
   const isAnimeSource = (source: DiscoverSource) =>
     source.contentType.toLowerCase() === "anime" || /anime/i.test(source.catalogName);
   const discoverSource = discover?.sources.find((s) => s.key === discoverSourceKey) ?? null;
-  // "Anime" is always offered, right after "Séries" (the addons rarely declare it as a type).
+  // The type picker always reads "Filmes, Séries, Anime, All"; other content types come after
+  // them. "Anime" is always offered (the addons rarely declare it as a type) and "all" only when an
+  // addon lists a catalog of that type.
   const discoverTypes = useMemo(() => {
     const types = discover?.typeOptions ?? [];
-    if (types.includes("anime")) return types;
-    const next = [...types];
-    const afterSeries = next.indexOf("series");
-    next.splice(afterSeries >= 0 ? afterSeries + 1 : next.length, 0, "anime");
-    return next;
+    const present = new Set(types);
+    present.add("anime");
+    const preferred = ["movie", "series", "anime", "all"].filter((type) => present.has(type));
+    return [...preferred, ...types.filter((type) => !preferred.includes(type))];
   }, [discover]);
   const catalogOptions = discover?.sources.filter((s) =>
     discoverType === "anime" ? isAnimeSource(s) : s.contentType === discoverType,
@@ -373,7 +457,10 @@ export function Search({ onOpen }: Props) {
           data-testid="search-input"
         />
         {loading && <span className="spinner" aria-label={t("Buscando")} />}
+        <SearchAddons addons={addons} onToggle={(key, enabled) => void toggleAddon(key, enabled)} />
       </div>
+
+      {!empty && noneSearched && <div className="screen-message">{t("Nenhum addon marcado em “Pesquisar em”.")}</div>}
 
       {empty && (
         <div className="discover">
