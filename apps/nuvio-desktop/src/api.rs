@@ -1497,6 +1497,7 @@ pub async fn settings_get(state: State<'_, AppState>) -> Result<SettingsView, St
             index: loaded.profile,
             name: format!("Perfil {}", loaded.profile),
             avatar_id: None,
+            avatar_url: None,
             avatar_color_hex: nuvio_store::profiles::PROFILE_COLORS[0].into(),
             uses_primary_addons: false,
             pin_enabled: false,

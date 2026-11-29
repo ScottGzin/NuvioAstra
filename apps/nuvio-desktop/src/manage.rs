@@ -344,13 +344,17 @@ pub fn profile_create(state: State<'_, AppState>, name: String, color: String, u
 }
 
 #[tauri::command]
-pub fn profile_update(state: State<'_, AppState>, index: i64, name: String, color: String, uses_primary_addons: bool, avatar_id: Option<String>) -> Result<ProfilesView, String> {
+pub fn profile_update(state: State<'_, AppState>, index: i64, name: String, color: String, uses_primary_addons: bool, avatar_id: Option<String>, avatar_url: Option<String>) -> Result<ProfilesView, String> {
     state.ensure_unlocked()?;
     let before = state.app_store.profiles().map_err(|e| e.to_string())?;
     profile_result(state.app_store.update_profile(index, &name, &color, uses_primary_addons))?;
     if let Some(avatar) = avatar_id {
         // "" = back to color and initial.
         profile_result(state.app_store.set_profile_avatar(index, Some(avatar)))?;
+    }
+    if let Some(url) = avatar_url {
+        // A picture by address (GIFs too); "" = remove it.
+        profile_result(state.app_store.set_profile_picture(index, Some(url)))?;
     }
     state.request_sync();
     let after = state.app_store.profiles().map_err(|e| e.to_string())?;

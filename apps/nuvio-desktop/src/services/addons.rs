@@ -55,6 +55,9 @@ pub struct ProfileInfo {
     pub index: i64,
     pub name: String,
     pub avatar_id: Option<String>,
+    /// The profile's own picture set in the Nuvio app (an address; animated GIFs too). It wins over
+    /// the catalog avatar.
+    pub avatar_url: Option<String>,
     pub avatar_color_hex: String,
     pub uses_primary_addons: bool,
     /// Protected by a PIN set with the account.
@@ -93,6 +96,7 @@ pub fn profiles(store: &AppStore) -> Result<(i64, Vec<ProfileInfo>), String> {
                 index: p.index,
                 name: p.name.clone(),
                 avatar_id: p.avatar_id.clone(),
+                avatar_url: p.avatar_url.clone().filter(|u| u.starts_with("https://") || u.starts_with("http://")),
                 avatar_color_hex: p.avatar_color_hex.clone(),
                 uses_primary_addons: p.uses_primary_addons,
                 pin_enabled: p.pin_enabled,
