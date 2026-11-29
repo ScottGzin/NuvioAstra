@@ -597,10 +597,10 @@ button.profile-chip:hover { background: var(--surface); }
 .account-facts { margin: 12px 0; }
 .account-form { display: flex; flex-direction: column; gap: 10px; max-width: 460px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
-.field input, .pin-fields input {
+.field input, .pin-fields input, .picture-link-row input {
   padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--text); font: inherit; outline: none;
 }
-.field input:focus, .pin-fields input:focus { border-color: var(--accent); }
+.field input:focus, .pin-fields input:focus, .picture-link-row input:focus { border-color: var(--accent); }
 .pin-modal { align-items: center; text-align: center; width: min(380px, calc(100vw - 32px)); }
 .pin-modal h2 { margin: 0; font-size: 18px; }
 .pin-dots { display: flex; gap: 14px; justify-content: center; }
@@ -617,6 +617,9 @@ button.profile-chip:hover { background: var(--surface); }
 .avatar-choice { width: 48px; height: 48px; border-radius: 50%; border: 2px solid transparent; padding: 0; overflow: hidden; cursor: pointer; background: var(--surface); color: var(--text); font-weight: 700; }
 .avatar-choice img { width: 100%; height: 100%; object-fit: cover; }
 .avatar-choice.active { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.picture-link { display: flex; flex-direction: column; gap: 6px; }
+.picture-link-row { display: flex; gap: 8px; align-items: center; }
+.picture-link-row input { flex: 1; min-width: 0; }
 
 /* First sync preview / comparison with the account */
 .banner.review { border-radius: 10px; margin: 12px 0; padding: 12px 16px; color: var(--text); }
@@ -1442,6 +1445,17 @@ html[dir="rtl"] .nav-sub-list { margin: 2px 23px 8px 0; }
 html[dir="rtl"] .pc-popover { right: auto; left: -10px; }
 
 .pc-autosync { width: 100%; margin-top: 8px; }
+/* Subtitle sync by ear: progress inside the menu, and a small pill above the button when it is closed. */
+.pc-ear { margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); display: grid; gap: 7px; }
+.pc-ear-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: #e9edf5; }
+.pc-ear-percent { font-variant-numeric: tabular-nums; color: #aab4c8; }
+.pc-ear-track { height: 6px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
+.pc-ear-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #6aa8ff, #9b7bff); transition: width .25s ease; }
+.pc-ear-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pc-ear-foot small { font-size: 11px; color: #8b95a9; }
+.pc-ear-cancel { flex: none; padding: 5px 12px; }
+.pc-ear-compact { position: absolute; bottom: 96px; inset-inline-end: 24px; z-index: 30; width: 250px; margin: 0; background: rgba(16,19,28,.92); backdrop-filter: blur(10px); pointer-events: none; animation: pc-ear-in .2s ease; }
+@keyframes pc-ear-in { from { opacity: 0; transform: translateY(4px); } }
 
 /* ---------- Part 3: screens ---------- */
 .details-bg-cinematic .details-backdrop { filter: blur(18px) brightness(.45) saturate(1.1); transform: scale(1.06); }

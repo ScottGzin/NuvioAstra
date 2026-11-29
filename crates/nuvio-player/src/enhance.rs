@@ -461,4 +461,55 @@ mod tests {
             assert_eq!(Motion::from_name(motion.name()), motion);
         }
     }
+
+    /// Real mpv (`NUVIO_LIBMPV`, a video in `NUVIO_ENHANCE_VIDEO`): a new episode starts with the
+    /// saved Anime4K level, mode A, an effect and motion; turning them off in the menu removes them.
+    #[test]
+    #[ignore]
+    fn turning_off_removes_what_a_new_episode_started_with() {
+        use crate::mpv::{Mpv, MpvApi, EVENT_PLAYBACK_RESTART};
+        use crate::picture::{AnimeMode, Picture};
+        let video = std::env::var("NUVIO_ENHANCE_VIDEO").unwrap();
+        let api = MpvApi::load(&crate::locate_libmpv().unwrap()).unwrap();
+        let mpv = Arc::new(Mpv::create(api).unwrap());
+        for (k, v) in [("config", "no"), ("terminal", "no"), ("vo", "null"), ("ao", "null"), ("pause", "yes"), ("force-window", "no")] {
+            mpv.set_option(k, v).unwrap();
+        }
+        mpv.initialize().unwrap();
+        let mut tuner = Tuner::new(mpv.clone(), 0, None);
+        tuner.blit = true; // no window in this test
+        let state = |label: &str| {
+            eprintln!(
+                "{label}: shaders [{}], interpolation {:?}, video-sync {:?}",
+                mpv.get_string("glsl-shaders").unwrap_or_default().split([';', ',']).filter(|s| !s.is_empty()).map(|s| s.rsplit(['/', '\\']).next().unwrap_or(s).to_string()).collect::<Vec<_>>().join(" "),
+                mpv.get_string("interpolation"),
+                mpv.get_string("video-sync"),
+            );
+            mpv.get_string("glsl-shaders").unwrap_or_default()
+        };
+        // As `Player::start`, before the file loads.
+        tuner.set_motion(Motion::Fluid).unwrap();
+        tuner.set_enhancement(Enhancement::AnimeQuality).unwrap();
+        tuner.set_picture(Picture { mode: AnimeMode::A, deblur: 2, ..Default::default() }).unwrap();
+        mpv.command(&["loadfile", &video]).unwrap();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            // SAFETY: only this thread waits on this handle.
+            if unsafe { (*mpv.wait_event(0.1)).event_id } == EVENT_PLAYBACK_RESTART {
+                tuner.playback_restarted();
+                break;
+            }
+        }
+        eprintln!("video {:?}x{:?}", mpv.get_i64("width"), mpv.get_i64("height"));
+        let started = state("started");
+        assert!(started.contains("Restore"), "Anime4K was not on at the start");
+        tuner.set_enhancement(Enhancement::Off).unwrap();
+        tuner.set_motion(Motion::Off).unwrap();
+        let off = state("level and motion off");
+        assert!(!off.contains("Restore") && !off.contains("Upscale"), "Anime4K still on");
+        assert_eq!(mpv.get_string("interpolation").as_deref(), Some("no"));
+        tuner.set_picture(Picture { mode: AnimeMode::A, ..Default::default() }).unwrap();
+        let none = state("effects off too");
+        assert!(none.is_empty(), "shaders left: {none}");
+    }
 }

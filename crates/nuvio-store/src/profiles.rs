@@ -133,6 +133,7 @@ pub enum ProfileError {
     NotFound,
     PrimaryCannotBeDeleted,
     EmptyName,
+    InvalidPicture,
 }
 
 impl std::fmt::Display for ProfileError {
@@ -142,8 +143,18 @@ impl std::fmt::Display for ProfileError {
             Self::NotFound => "Perfil não encontrado.",
             Self::PrimaryCannotBeDeleted => "O perfil principal não pode ser excluído.",
             Self::EmptyName => "Informe um nome para o perfil.",
+            Self::InvalidPicture => "Use um link começando com http:// ou https://.",
         })
     }
+}
+
+/// A picture address: http(s), no spaces or control characters, up to 2048 characters.
+fn valid_picture(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
+        && url.len() > "https://".len()
+        && url.len() <= 2048
+        && !url.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 fn valid_color(hex: &str) -> String {
@@ -341,6 +352,26 @@ impl AppStore {
         Ok(Ok(updated))
     }
 
+    /// The profile's own picture by address (an image or animated GIF; `None` = none). Only
+    /// http(s) addresses without spaces, up to 2048 characters. A local change to send.
+    pub fn set_profile_picture(&self, index: i64, url: Option<String>) -> Result<Result<Profile, ProfileError>, StoreError> {
+        let url = match url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty()) {
+            None => None,
+            Some(u) if valid_picture(&u) => Some(u),
+            Some(_) => return Ok(Err(ProfileError::InvalidPicture)),
+        };
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.profiles()?;
+        let Some(p) = all.profiles.iter_mut().find(|p| p.index == index) else {
+            return Ok(Err(ProfileError::NotFound));
+        };
+        p.avatar_url = url;
+        let updated = p.clone();
+        self.write_profiles(&all)?;
+        self.note(index, Change::Profiles)?;
+        Ok(Ok(updated))
+    }
+
     /// PIN flag set by the account (`set_profile_pin` / `clear_profile_pin`); not a local change to send.
     pub fn set_profile_pin_state(&self, index: i64, enabled: bool) -> Result<(), StoreError> {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -475,6 +506,24 @@ mod tests {
         let u = s.update_profile(2, " Dois ", "#43A047", false).unwrap().unwrap();
         assert_eq!((u.name.as_str(), u.uses_primary_addons), ("Dois", false));
         assert!(!s.update_profile(1, "Um", "#43A047", true).unwrap().unwrap().uses_primary_addons, "primary never uses primary");
+    }
+
+    #[test]
+    fn a_picture_by_link_is_kept_checked_and_removable() {
+        let s = store("picture");
+        let gif = "https://media.example.test/cat.gif";
+        let p = s.set_profile_picture(1, Some(format!("  {gif} "))).unwrap().unwrap();
+        assert_eq!(p.avatar_url.as_deref(), Some(gif));
+        // A rename keeps it.
+        s.update_profile(1, "Outro", "#43A047", false).unwrap().unwrap();
+        assert_eq!(s.profiles().unwrap().get(1).unwrap().avatar_url.as_deref(), Some(gif));
+        for bad in ["javascript:alert(1)", "file:///C:/x.gif", "https://", "https://a b.gif", "ftp://x/y.gif"] {
+            assert_eq!(s.set_profile_picture(1, Some(bad.into())).unwrap(), Err(ProfileError::InvalidPicture), "{bad}");
+        }
+        assert_eq!(s.set_profile_picture(1, Some(format!("https://x.test/{}", "a".repeat(2048)))).unwrap(), Err(ProfileError::InvalidPicture));
+        assert_eq!(s.profiles().unwrap().get(1).unwrap().avatar_url.as_deref(), Some(gif), "a refused link changes nothing");
+        assert_eq!(s.set_profile_picture(9, Some(gif.into())).unwrap(), Err(ProfileError::NotFound));
+        assert_eq!(s.set_profile_picture(1, Some(String::new())).unwrap().unwrap().avatar_url, None, "\"\" removes it");
     }
 
     #[test]

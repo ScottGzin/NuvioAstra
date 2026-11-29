@@ -664,6 +664,8 @@ pub fn compute_alignment(target_cues: &[SyncCue], references: &[Vec<SyncCue>]) -
 #[derive(Debug, Clone)]
 pub struct AlignmentV2 {
     pub offset_ms: i64,
+    /// Film time = file time × `scale` + `intercept_ms` (mpv: `sub-speed` and `sub-delay`).
+    pub intercept_ms: i64,
     pub scale: f64,
     pub confident: bool,
     pub coverage: f64,
@@ -679,7 +681,7 @@ pub fn compute_alignment_v2(target_cues: &[SyncCue], references: &[Vec<SyncCue>]
             start_ms: cue.start_ms + fast.offset_ms,
             end_ms: cue.end_ms + fast.offset_ms,
         }).collect();
-        return Some(AlignmentV2 { offset_ms: fast.offset_ms, scale: 1.0, confident: true, coverage: 1.0, cues });
+        return Some(AlignmentV2 { offset_ms: fast.offset_ms, intercept_ms: fast.offset_ms, scale: 1.0, confident: true, coverage: 1.0, cues });
     }
     let target = normalize_timeline(target_cues);
     if target.len() < MIN_CUES {
@@ -699,6 +701,7 @@ pub fn compute_alignment_v2(target_cues: &[SyncCue], references: &[Vec<SyncCue>]
         let offset = affine.intercept_ms + ((affine.scale - 1.0) * middle as f64).round() as i64;
         return Some(AlignmentV2 {
             offset_ms: offset,
+            intercept_ms: affine.intercept_ms,
             scale: affine.scale,
             confident: true,
             coverage: retimed.target_coverage,

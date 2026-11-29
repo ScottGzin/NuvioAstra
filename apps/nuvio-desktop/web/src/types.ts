@@ -4,6 +4,8 @@ import { t } from "./i18n";
 
 export interface ProfileInfo {
   index: number; name: string; avatarId: string | null; avatarColorHex: string; usesPrimaryAddons: boolean;
+  /** The profile's own picture from the Nuvio app (may be an animated GIF); wins over `avatarId`. */
+  avatarUrl?: string | null;
   /** Protected by a PIN set with the Nuvio account. */
   pinEnabled: boolean;
 }
@@ -281,7 +283,7 @@ export interface Track {
 export interface PlayerSnapshot {
   session: number; loaded: boolean; ended: boolean; paused: boolean; buffering: boolean;
   timePos: number; duration: number; cacheSeconds: number; volume: number; mute: boolean; speed: number;
-  subDelayMs: number; audioDelayMs: number; subVisible: boolean; hwdecCurrent: string | null;
+  subDelayMs: number; subSpeed: number; audioDelayMs: number; subVisible: boolean; hwdecCurrent: string | null;
   videoCodec: string | null; width: number; height: number; fps: number; droppedFrames: number;
   decoderDroppedFrames: number; displayFps: number; displayRate: number; displaySync: boolean; delayedFrames: number;
   aid: string | null; sid: string | null; tracks: Track[]; chapters: Chapter[];
@@ -299,6 +301,7 @@ export type PlayerCommand =
   | { type: "setAudioTrack"; id: string }
   | { type: "setSubtitleTrack"; id: string }
   | { type: "setSubtitleDelay"; ms: number }
+  | { type: "setSubtitleSpeed"; speed: number }
   | { type: "setSubtitleVisible"; visible: boolean }
   | { type: "setAudioDelay"; ms: number }
   | { type: "setResizeMode"; mode: ResizeMode }

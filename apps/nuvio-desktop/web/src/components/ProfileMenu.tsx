@@ -10,14 +10,23 @@ import { useAccount, useAvatars } from "../account";
 import type { ProfileInfo, ProfilesView } from "../types";
 import { t } from "../i18n";
 
-export function Avatar({ profile, size = 34 }: { profile: Pick<ProfileInfo, "name" | "avatarColorHex"> & { avatarId?: string | null }; size?: number }) {
+export function Avatar({ profile, size = 34 }: { profile: Pick<ProfileInfo, "name" | "avatarColorHex"> & { avatarId?: string | null; avatarUrl?: string | null }; size?: number }) {
   const avatars = useAvatars();
-  const [broken, setBroken] = useState(false);
+  const [broken, setBroken] = useState<string | null>(null);
+  // The profile's own picture (GIFs animate in an <img>) first, then the catalog's avatar.
+  const own = profile.avatarUrl && broken !== profile.avatarUrl ? profile.avatarUrl : null;
+  if (own) {
+    return (
+      <span className="avatar avatar-img avatar-own" aria-hidden style={{ width: size, height: size }}>
+        <img src={own} alt="" draggable={false} onError={() => setBroken(own)} />
+      </span>
+    );
+  }
   const image = profile.avatarId ? avatars.find((a) => a.id === profile.avatarId) : undefined;
-  if (image && !broken) {
+  if (image && broken !== image.imageUrl) {
     return (
       <span className="avatar avatar-img" aria-hidden style={{ width: size, height: size, background: image.bgColor ?? "transparent" }}>
-        <img src={image.imageUrl} alt="" draggable={false} onError={() => setBroken(true)} />
+        <img src={image.imageUrl} alt="" draggable={false} onError={() => setBroken(image.imageUrl)} />
       </span>
     );
   }
@@ -88,7 +97,22 @@ interface EditorProps {
   onClose(): void;
 }
 
-type Editing = { index: number | null; name: string; color: string; usesPrimaryAddons: boolean; avatarId: string | null };
+/** `avatarUrl`: the profile's own picture, kept unless another avatar is picked here. */
+type Editing = { index: number | null; name: string; color: string; usesPrimaryAddons: boolean; avatarId: string | null; avatarUrl: string | null; avatarChanged: boolean; urlChanged?: boolean };
+
+/** A GitHub file page (`github.com/<user>/<repo>/blob/<branch>/<path>`, or `/raw/`) becomes the
+ * address of the file itself, which an <img> can show. Other links are kept as they are. */
+export function pictureAddress(link: string): string {
+  const v = link.trim();
+  const m = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s]+)\/(?:blob|raw)\/(.+?)(?:[?#].*)?$/i.exec(v);
+  return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}` : v;
+}
+
+/** A picture address the profile can use: http(s), no spaces, not too long. */
+export function validPictureLink(link: string): boolean {
+  const v = link.trim();
+  return /^https?:\/\/[^\s]+$/i.test(v) && v.length <= 2048;
+}
 
 export function ProfilesDialog({ view, onChanged, onClose }: EditorProps) {
   const [editing, setEditing] = useState<Editing | null>(null);
@@ -102,9 +126,17 @@ export function ProfilesDialog({ view, onChanged, onClose }: EditorProps) {
     try {
       const v = editing.index === null
         ? await api.profileCreate(editing.name, editing.color, editing.usesPrimaryAddons)
-        : await api.profileUpdate(editing.index, editing.name, editing.color, editing.usesPrimaryAddons, editing.avatarId ?? "");
+        // The avatar is sent only when picked here: sending it always would erase the profile's
+        // own picture (set in the Nuvio app) on every save.
+        : await api.profileUpdate(
+          editing.index, editing.name, editing.color, editing.usesPrimaryAddons,
+          editing.avatarChanged ? editing.avatarId ?? "" : undefined,
+          editing.urlChanged ? editing.avatarUrl ?? "" : undefined,
+          editing.index === view.active && editing.usesPrimaryAddons !== view.profiles.find((p) => p.index === editing.index)?.usesPrimaryAddons,
+        );
       onChanged(v);
       setEditing(null);
+      onClose(); // saved: back to where the user was, without reloading anything
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -140,14 +172,14 @@ export function ProfilesDialog({ view, onChanged, onClose }: EditorProps) {
           <>
             <div className="profiles-grid">
               {view.profiles.map((p) => (
-                <button key={p.index} className="profile-tile" onClick={() => setEditing({ index: p.index, name: p.name, color: p.avatarColorHex, usesPrimaryAddons: p.usesPrimaryAddons, avatarId: p.avatarId })} data-profile={p.index}>
+                <button key={p.index} className="profile-tile" onClick={() => setEditing({ index: p.index, name: p.name, color: p.avatarColorHex, usesPrimaryAddons: p.usesPrimaryAddons, avatarId: p.avatarId, avatarUrl: p.avatarUrl ?? null, avatarChanged: false })} data-profile={p.index}>
                   <Avatar profile={p} size={64} />
                   <span>{p.name}</span>
                   <span className="muted small">{p.index === view.active ? t("Ativo") : p.index === 1 ? t("Principal") : t("Perfil {index}", { index: p.index })}</span>
                 </button>
               ))}
               {view.profiles.length < view.max && (
-                <button className="profile-tile add" onClick={() => setEditing({ index: null, name: "", color: view.colors[view.profiles.length % view.colors.length], usesPrimaryAddons: false, avatarId: null })} data-testid="profile-add">
+                <button className="profile-tile add" onClick={() => setEditing({ index: null, name: "", color: view.colors[view.profiles.length % view.colors.length], usesPrimaryAddons: false, avatarId: null, avatarUrl: null, avatarChanged: false })} data-testid="profile-add">
                   <span className="avatar add" aria-hidden style={{ width: 64, height: 64 }}>+</span>
                   <span>{t("Criar perfil")}</span>
                   <span className="muted small">{view.profiles.length} de {view.max}</span>
@@ -161,7 +193,7 @@ export function ProfilesDialog({ view, onChanged, onClose }: EditorProps) {
         {editing && (
           <form className="profile-form" onSubmit={(e) => { e.preventDefault(); void save(); }}>
             <div className="profile-form-head">
-              <Avatar profile={{ name: editing.name || "?", avatarColorHex: editing.color, avatarId: editing.avatarId }} size={72} />
+              <Avatar profile={{ name: editing.name || "?", avatarColorHex: editing.color, avatarId: editing.avatarId, avatarUrl: editing.avatarUrl }} size={72} />
               <input
                 aria-label={t("Nome do perfil")}
                 placeholder={t("Nome do perfil")}
@@ -187,7 +219,14 @@ export function ProfilesDialog({ view, onChanged, onClose }: EditorProps) {
                 />
               ))}
             </div>
-            {editing.index !== null && <AvatarPicker value={editing.avatarId} onChange={(avatarId) => setEditing({ ...editing, avatarId })} />}
+            {editing.index !== null && <AvatarPicker value={editing.avatarUrl ? OWN_PICTURE : editing.avatarId} own={editing.avatarUrl} onChange={(avatarId) => setEditing({ ...editing, avatarId, avatarUrl: null, avatarChanged: true })} />}
+            {editing.index !== null && (
+              <PictureLink
+                current={editing.avatarUrl}
+                onUse={(link) => setEditing({ ...editing, avatarUrl: link, avatarChanged: false, urlChanged: true })}
+                onRemove={() => setEditing({ ...editing, avatarUrl: null, avatarChanged: false, urlChanged: true })}
+              />
+            )}
             {editing.index !== null && (
               <PinSection profile={view.profiles.find((p) => p.index === editing.index)!} onChanged={onChanged} />
             )}
@@ -216,8 +255,53 @@ export function ProfilesDialog({ view, onChanged, onClose }: EditorProps) {
   );
 }
 
-/** Avatars of the account's catalog (`get_avatar_catalog`, by category and order). */
-function AvatarPicker({ value, onChange }: { value: string | null; onChange(id: string | null): void }) {
+/** The profile's picture by address: any image or animated GIF on the web. */
+function PictureLink({ current, onUse, onRemove }: { current: string | null; onUse(link: string): void; onRemove(): void }) {
+  const [link, setLink] = useState(current ?? "");
+  const [wrong, setWrong] = useState(false);
+  const use = () => {
+    const v = pictureAddress(link);
+    if (!validPictureLink(v)) { setWrong(true); return; }
+    setWrong(false);
+    setLink(v);
+    onUse(v);
+  };
+  // A valid link is used as it is typed or pasted (the preview follows; "Salvar" keeps it).
+  const type = (text: string) => {
+    setLink(text);
+    setWrong(false);
+    const v = pictureAddress(text);
+    if (validPictureLink(v) && v !== current) onUse(v);
+  };
+  return (
+    <div className="picture-link">
+      <div className="muted small">{t("Foto por link (imagem ou GIF)")}</div>
+      <div className="picture-link-row">
+        <input
+          type="url"
+          aria-label={t("Foto por link (imagem ou GIF)")}
+          placeholder="https://…/foto.gif"
+          value={link}
+          maxLength={2048}
+          data-testid="profile-picture-link"
+          onChange={(e) => type(e.target.value)}
+          onBlur={() => { const v = pictureAddress(link); if (v !== link.trim() && validPictureLink(v)) setLink(v); }}
+          onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); use(); } }}
+        />
+        <button type="button" className="chip" onClick={use} disabled={!link.trim()} data-testid="profile-picture-use">{t("Usar")}</button>
+        {current && <button type="button" className="chip" onClick={() => { setLink(""); onRemove(); }} data-testid="profile-picture-remove">{t("Remover")}</button>}
+      </div>
+      {wrong && <div className="row-error">{t("Use um link começando com http:// ou https://.")}</div>}
+    </div>
+  );
+}
+
+/** Marks "the profile's own picture" as the choice in the picker. */
+const OWN_PICTURE = "\u0000own";
+
+/** Avatars of the account's catalog (`get_avatar_catalog`, by category and order), after the
+ * profile's own picture when it has one. */
+function AvatarPicker({ value, own, onChange }: { value: string | null; own: string | null; onChange(id: string | null): void }) {
   const avatars = useAvatars();
   const account = useAccount();
   if (!avatars.length) {
@@ -225,6 +309,11 @@ function AvatarPicker({ value, onChange }: { value: string | null; onChange(id: 
   }
   return (
     <div className="avatar-picker" role="radiogroup" aria-label={t("Avatar")}>
+      {own && (
+        <button type="button" role="radio" aria-checked={value === OWN_PICTURE} className={`avatar-choice ${value === OWN_PICTURE ? "active" : ""}`} title={t("Foto do perfil")} data-avatar="own">
+          <img src={own} alt={t("Foto do perfil")} loading="lazy" />
+        </button>
+      )}
       <button type="button" role="radio" aria-checked={!value} className={`avatar-choice none ${!value ? "active" : ""}`} onClick={() => onChange(null)} title={t("Cor e inicial")}>Aa</button>
       {avatars.map((a) => (
         <button type="button" key={a.id} role="radio" aria-checked={value === a.id} title={a.displayName} className={`avatar-choice ${value === a.id ? "active" : ""}`} style={{ background: a.bgColor ?? undefined }} onClick={() => onChange(a.id)} data-avatar={a.id}>

@@ -220,6 +220,8 @@ pub struct PlayerSnapshot {
     pub mute: bool,
     pub speed: f64,
     pub sub_delay_ms: i64,
+    /// Subtitle timing speed (`sub-speed`): 1 except after a sync found another frame rate.
+    pub sub_speed: f64,
     pub audio_delay_ms: i64,
     pub sub_visible: bool,
     pub hwdec_current: Option<String>,
@@ -290,6 +292,9 @@ pub enum PlayerCommand {
     SetSubtitleVisible { visible: bool },
     /// ±60 000 ms.
     SetSubtitleDelay { ms: i64 },
+    /// Subtitle timing speed (`sub-speed`, 0.9–1.1): film time = file time × speed + delay, for a
+    /// file made for another frame rate (25 fps against 23.976, and so on).
+    SetSubtitleSpeed { speed: f64 },
     /// ±60 000 ms. Not exposed by the original Windows player (Android only); added on request.
     SetAudioDelay { ms: i64 },
     /// Amplification in dB (0 = none), as the original's "Amplificação" (up to +10 dB).
@@ -338,6 +343,7 @@ const OBSERVED: &[(u64, &str, std::ffi::c_int)] = &[
     (27, "estimated-display-fps", FORMAT_DOUBLE),
     (29, "vo-delayed-frame-count", FORMAT_INT64),
     (30, "display-fps", FORMAT_DOUBLE),
+    (31, "sub-speed", FORMAT_DOUBLE),
 ];
 
 /// Minimum interval between two snapshots sent to the UI (position updates are frequent).
@@ -597,7 +603,7 @@ impl Player {
             mpv.observe(id, name, format)?;
         }
 
-        let snapshot = Arc::new(Mutex::new(PlayerSnapshot { session, sub_visible: true, speed: 1.0, motion, enhancement, picture, ..Default::default() }));
+        let snapshot = Arc::new(Mutex::new(PlayerSnapshot { session, sub_visible: true, speed: 1.0, sub_speed: 1.0, motion, enhancement, picture, ..Default::default() }));
         let stop = Arc::new(AtomicBool::new(false));
         let events = {
             let (mpv, stop, snapshot, wanted) = (mpv.clone(), stop.clone(), snapshot.clone(), wanted.clone());
@@ -670,8 +676,13 @@ impl Player {
                 mpv.set_property("alang", &languages.join(","))?;
                 mpv.set_property("aid", "auto")
             }
-            PlayerCommand::SetSubtitleTrack { id } => mpv.set_property("sid", id),
+            PlayerCommand::SetSubtitleTrack { id } => {
+                // A speed found for one file is wrong for any other.
+                let _ = mpv.set_property_f64("sub-speed", 1.0);
+                mpv.set_property("sid", id)
+            }
             PlayerCommand::AddSubtitle { url, title, lang } => {
+                let _ = mpv.set_property_f64("sub-speed", 1.0);
                 let mut args = vec!["sub-add", url.as_str(), "select"];
                 args.extend(title.as_deref());
                 if title.is_some() {
@@ -699,6 +710,10 @@ impl Player {
             PlayerCommand::SetSubtitleVisible { visible } => mpv.set_property("sub-visibility", if *visible { "yes" } else { "no" }),
             PlayerCommand::SetSubtitleDelay { ms } => {
                 mpv.set_property_f64("sub-delay", (*ms).clamp(-SUBTITLE_DELAY_LIMIT_MS, SUBTITLE_DELAY_LIMIT_MS) as f64 / 1000.0)
+            }
+            PlayerCommand::SetSubtitleSpeed { speed } => {
+                let speed = if speed.is_finite() { speed.clamp(0.9, 1.1) } else { 1.0 };
+                mpv.set_property_f64("sub-speed", speed)
             }
             PlayerCommand::SetAudioDelay { ms } => {
                 mpv.set_property_f64("audio-delay", (*ms).clamp(-AUDIO_DELAY_LIMIT_MS, AUDIO_DELAY_LIMIT_MS) as f64 / 1000.0)
@@ -1103,6 +1118,7 @@ fn event_loop(
                         "volume" => { s.volume = f64v().unwrap_or(0.0); urgent = true; }
                         "mute" => { s.mute = flag().unwrap_or(false); urgent = true; }
                         "speed" => { s.speed = f64v().unwrap_or(1.0); urgent = true; }
+                        "sub-speed" => { s.sub_speed = f64v().unwrap_or(1.0); urgent = true; }
                         "sub-delay" => { s.sub_delay_ms = (f64v().unwrap_or(0.0) * 1000.0).round() as i64; urgent = true; }
                         "audio-delay" => { s.audio_delay_ms = (f64v().unwrap_or(0.0) * 1000.0).round() as i64; urgent = true; }
                         "sub-visibility" => { s.sub_visible = flag().unwrap_or(true); urgent = true; }

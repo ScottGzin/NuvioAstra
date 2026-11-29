@@ -1007,7 +1007,7 @@ impl Engine {
                 index,
                 local_name: local.map(|p| p.name.clone()),
                 remote_name: remote.map(|p| p.name.clone()),
-                profile_differs: matches!((local, remote), (Some(l), Some(r)) if l.name != r.name || !l.avatar_color_hex.eq_ignore_ascii_case(&r.avatar_color_hex) || l.avatar_id != r.avatar_id),
+                profile_differs: matches!((local, remote), (Some(l), Some(r)) if l.name != r.name || !l.avatar_color_hex.eq_ignore_ascii_case(&r.avatar_color_hex) || l.avatar_id != r.avatar_id || l.avatar_url != r.avatar_url),
                 shares_primary_addons: local.or(remote).is_some_and(|p| p.index != 1 && p.uses_primary_addons),
                 pending: state.profiles.get(&index).map_or(0, |p| p.pending_count()),
                 ..Default::default()

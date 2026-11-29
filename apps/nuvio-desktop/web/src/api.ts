@@ -83,6 +83,12 @@ export function onProfilesChanged(listener: () => void): () => void {
 export function reloadProfileData() {
   newEpoch("profile");
 }
+/** Outcome of a subtitle sync (the menu's message). */
+export interface AutoSyncResult {
+  status: "applied" | "applied-by-ear" | "no-reference" | "no-match" | "not-addon" | "no-subtitle" | "cancelled" | "busy" | "unavailable";
+  offsetMs: number | null;
+  speed: number | null;
+}
 /** Addons that answered late (or changed) at start-up: Home re-reads its rows in place. */
 const lateAddonListeners = new Set<() => void>();
 export function onLateAddons(listener: () => void): () => void {
@@ -249,8 +255,14 @@ export const api = {
   profileSwitch: (index: number) => changed("profile", invoke<ProfilesView>("profile_switch", { index })),
   profileCreate: (name: string, color: string, usesPrimaryAddons: boolean) => invoke<ProfilesView>("profile_create", { name, color, usesPrimaryAddons }),
   /** `avatarId`: an id of the account's catalog, "" for color and initial, undefined to keep it. */
-  profileUpdate: (index: number, name: string, color: string, usesPrimaryAddons: boolean, avatarId?: string) =>
-    changed("profile", invoke<ProfilesView>("profile_update", { index, name, color, usesPrimaryAddons, avatarId: avatarId ?? null })),
+  /** `avatarUrl`: the profile's own picture by address ("" removes it); left out = unchanged. */
+  /** Name, color or picture only refresh the profile list (no reload); `addonsChanged` (the active
+   * profile now uses another addon list) reloads the addon-based screens. */
+  profileUpdate: async (index: number, name: string, color: string, usesPrimaryAddons: boolean, avatarId?: string, avatarUrl?: string, addonsChanged = false) => {
+    const view = await invoke<ProfilesView>("profile_update", { index, name, color, usesPrimaryAddons, avatarId: avatarId ?? null, avatarUrl: avatarUrl ?? null });
+    if (addonsChanged) newEpoch("addons");
+    return view;
+  },
   /** Validates a profile's PIN in Rust (account, or the offline hash) before opening it. */
   profileUnlock: (index: number, pin: string) => invoke<PinResult>("profile_unlock", { index, pin }),
   profilePinSet: (index: number, pin: string, currentPin: string | null) => invoke<ProfilesView>("profile_pin_set", { index, pin, currentPin }),
@@ -290,9 +302,12 @@ export const api = {
     invoke<PlayerInfo>("stream_play", { key, startSeconds, progress, previousFinished }),
   playerSubtitles: (session: number) => invoke<SubtitleList>("player_subtitles", { session }),
   playerSubtitleLoad: (session: number, index: number) => invoke<void>("player_subtitle_load", { session, index }),
-  /** Aligns the selected addon subtitle with the video's embedded subtitles (sets the delay). */
-  playerSubtitleAutosync: (session: number) =>
-    invoke<{ status: "applied" | "no-reference" | "no-match" | "not-addon" | "no-subtitle"; offsetMs: number | null }>("player_subtitle_autosync", { session }),
+  /** Aligns the selected addon subtitle with the video's embedded subtitles (delay and speed). */
+  playerSubtitleAutosync: (session: number) => invoke<AutoSyncResult>("player_subtitle_autosync", { session }),
+  /** Aligns it with the speech heard in the video (only from its button); progress comes as
+   *  `subtitle-sync-progress` events. */
+  playerSubtitleSyncAudio: (session: number) => invoke<AutoSyncResult>("player_subtitle_sync_audio", { session }),
+  playerSubtitleSyncCancel: (session: number) => invoke<void>("player_subtitle_sync_cancel", { session }).catch(() => {}),
   playerSubtitleStyle: () => invoke<void>("player_subtitle_style"),
   playerMoments: (session: number) => invoke<Moments>("player_moments", { session }),
   playerCommand: (command: PlayerCommand) => invoke<void>("player_command", { command }).catch(() => {}),

@@ -11,6 +11,7 @@
 
 mod account;
 mod api;
+mod audio_sync;
 mod bench;
 mod capture;
 mod manage;
@@ -542,6 +543,8 @@ fn main() {
             stream_play,
             sources::last_link_play,
             watching::player_subtitle_autosync,
+            watching::player_subtitle_sync_audio,
+            watching::player_subtitle_sync_cancel,
             api::parental_guide,
             sources::last_link_has,
             sources::stream_play_youtube,
