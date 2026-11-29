@@ -479,89 +479,16 @@ pub fn set_picture_in_picture(app: &AppHandle, state: &AppState, enabled: bool, 
     pip::set(app, state, enabled, title)
 }
 
-/// Borderless fullscreen driven directly by Win32. `tao`'s `set_fullscreen` posts the style/position
-/// change to the event loop and, with a maximized WebView2 window plus the native mpv child, blocks
-/// the UI thread in this build (the keyboard stops answering). Driving the HWND directly keeps the
-/// message pump free and restores the exact previous placement on exit.
-#[cfg(windows)]
-static FULLSCREEN_STATE: std::sync::Mutex<Option<(windows::Win32::UI::WindowsAndMessaging::WINDOWPLACEMENT, i32, i32)>> = std::sync::Mutex::new(None);
-
+/// Window fullscreen (F/F11 and the player's button). Tauri/tao posts the style and position
+/// change to the event loop, so the IPC thread returns at once; the old direct Win32 path called
+/// `SetWindowPos`, `SetForegroundWindow` and `eval` synchronously on the UI thread, which froze
+/// the window while WebView2 and the native mpv child were resized. The interface retries the
+/// keyboard focus into the WebView once the transition is done.
 #[tauri::command]
 fn window_set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Result<bool, String> {
-    #[cfg(windows)]
-    {
-        use windows::Win32::Foundation::HWND;
-        use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
-        use windows::Win32::UI::WindowsAndMessaging::*;
-
-        let hwnd = HWND(window.hwnd().map_err(|e| e.to_string())?.0 as *mut std::ffi::c_void);
-        unsafe {
-            if fullscreen {
-                if FULLSCREEN_STATE.lock().expect("fullscreen state").is_some() {
-                    return Ok(true);
-                }
-                let mut placement = WINDOWPLACEMENT::default();
-                placement.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
-                GetWindowPlacement(hwnd, &mut placement).map_err(|e| e.to_string())?;
-                let style = GetWindowLongW(hwnd, GWL_STYLE);
-                let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
-                *FULLSCREEN_STATE.lock().expect("fullscreen state") = Some((placement, style, ex_style));
-                // No ShowWindow(SW_RESTORE): it sends WM_SIZE re-entrantly on this (main) thread.
-                let borderless = (style
-                    & !((WS_CAPTION.0 | WS_THICKFRAME.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0
-                        | WS_SYSMENU.0 | WS_MAXIMIZE.0 | WS_BORDER.0 | WS_DLGFRAME.0) as i32))
-                    | WS_POPUP.0 as i32;
-                SetWindowLongW(hwnd, GWL_STYLE, borderless);
-                SetWindowLongW(
-                    hwnd,
-                    GWL_EXSTYLE,
-                    ex_style & !((WS_EX_WINDOWEDGE.0 | WS_EX_CLIENTEDGE.0 | WS_EX_STATICEDGE.0) as i32),
-                );
-                let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                let mut info = MONITORINFO {
-                    cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                    ..Default::default()
-                };
-                if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-                    return Err("GetMonitorInfoW failed".into());
-                }
-                let r = info.rcMonitor;
-                // Synchronous (no SWP_ASYNCWINDOWPOS): the style/size change must be finished
-                // before we move keyboard focus back into the WebView2 document.
-                SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    r.left,
-                    r.top,
-                    r.right - r.left,
-                    r.bottom - r.top,
-                    SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
-                )
-                .map_err(|e| e.to_string())?;
-                let _ = SetForegroundWindow(hwnd);
-                let _ = window.set_focus();
-                let _ = window.eval("window.focus();");
-                return Ok(true);
-            }
-
-            let saved = FULLSCREEN_STATE.lock().expect("fullscreen state").take();
-            let Some((placement, style, ex_style)) = saved else {
-                return Ok(window.is_fullscreen().unwrap_or(false));
-            };
-            SetWindowLongW(hwnd, GWL_STYLE, style);
-            SetWindowLongW(hwnd, GWL_EXSTYLE, ex_style);
-            SetWindowPlacement(hwnd, &placement).map_err(|e| e.to_string())?;
-            let _ = SetForegroundWindow(hwnd);
-            let _ = window.set_focus();
-            let _ = window.eval("window.focus();");
-            return Ok(false);
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        window.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
-        Ok(window.is_fullscreen().unwrap_or(false))
-    }
+    window.set_fullscreen(fullscreen).map_err(|e| e.to_string())?;
+    // `is_fullscreen()` may still answer the previous state: the change is posted to the event loop.
+    Ok(fullscreen)
 }
 
 /// Makes the webview background transparent so the video container below shows through
