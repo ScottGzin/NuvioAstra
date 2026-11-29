@@ -85,9 +85,23 @@ export function reloadProfileData() {
 }
 /** Outcome of a subtitle sync (the menu's message). */
 export interface AutoSyncResult {
-  status: "applied" | "applied-by-ear" | "no-reference" | "no-match" | "not-addon" | "no-subtitle" | "cancelled" | "busy" | "unavailable";
+  status: "applied" | "applied-by-ear" | "listening" | "no-reference" | "no-match" | "not-addon" | "no-subtitle" | "cancelled" | "busy" | "unavailable";
   offsetMs: number | null;
   speed: number | null;
+  /** By ear: an early estimate, still being confirmed. */
+  estimated?: boolean | null;
+  /** By ear: parts of the video with their own delay. */
+  parts?: number | null;
+  /** By ear: how it was found. */
+  method?: "speech detection" | "speech recognition" | "another subtitle" | "remembered" | null;
+}
+/** The English speech model of the sync by ear (downloaded on request). */
+export interface SpeechModelState {
+  installed: boolean;
+  downloading: boolean;
+  progress: number;
+  error: string | null;
+  sizeMb: number;
 }
 /** Addons that answered late (or changed) at start-up: Home re-reads its rows in place. */
 const lateAddonListeners = new Set<() => void>();
@@ -308,6 +322,10 @@ export const api = {
    *  `subtitle-sync-progress` events. */
   playerSubtitleSyncAudio: (session: number) => invoke<AutoSyncResult>("player_subtitle_sync_audio", { session }),
   playerSubtitleSyncCancel: (session: number) => invoke<void>("player_subtitle_sync_cancel", { session }).catch(() => {}),
+  speechModelState: () => invoke<SpeechModelState>("speech_model_state"),
+  /** Progress comes as `speech-model-progress` events (0..1). */
+  speechModelDownload: () => invoke<SpeechModelState>("speech_model_download"),
+  speechModelRemove: () => invoke<SpeechModelState>("speech_model_remove"),
   playerSubtitleStyle: () => invoke<void>("player_subtitle_style"),
   playerMoments: (session: number) => invoke<Moments>("player_moments", { session }),
   playerCommand: (command: PlayerCommand) => invoke<void>("player_command", { command }).catch(() => {}),

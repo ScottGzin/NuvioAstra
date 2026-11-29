@@ -80,17 +80,23 @@ impl Playing {
 #[serde(rename_all = "camelCase")]
 pub struct AutoSync {
     /// `applied`, `no-reference` (no embedded subtitle), `no-match`, `not-addon` (the selected
-    /// subtitle is the file's own), `no-subtitle`; by ear: `applied-by-ear`, `cancelled`, `busy`,
-    /// `unavailable`.
+    /// subtitle is the file's own), `no-subtitle`; by ear: `applied-by-ear`, `listening` (nothing
+    /// sure yet, still listening), `cancelled`, `unavailable`.
     pub status: &'static str,
     pub offset_ms: Option<i64>,
     /// Subtitle speed applied (1 = same frame rate).
     pub speed: Option<f64>,
+    /// By ear: an early estimate, still being confirmed.
+    pub estimated: Option<bool>,
+    /// By ear: parts of the video with their own delay.
+    pub parts: Option<usize>,
+    /// By ear: `speech detection`, `speech recognition`, `another subtitle` or `remembered`.
+    pub method: Option<&'static str>,
 }
 
 impl AutoSync {
     fn of(status: &'static str) -> Self {
-        Self { status, offset_ms: None, speed: None }
+        Self { status, offset_ms: None, speed: None, estimated: None, parts: None, method: None }
     }
 }
 
@@ -161,7 +167,7 @@ async fn auto_sync(state: &AppState, playing: &Playing) -> Result<AutoSync, Stri
     // A file made for another frame rate gets its speed too, not just one delay that drifts.
     let (ms, speed) = apply_timing(state, playing, alignment.intercept_ms, alignment.scale, alignment.offset_ms)?;
     eprintln!("[autosync] {ms} ms, speed {speed:.5}, against {} embedded track(s)", references.len());
-    Ok(AutoSync { status: "applied", offset_ms: Some(ms), speed: Some(speed) })
+    Ok(AutoSync { offset_ms: Some(ms), speed: Some(speed), ..AutoSync::of("applied") })
 }
 
 /// "Sincronizar automaticamente" of the subtitle menu.
@@ -179,7 +185,164 @@ struct EarProgress {
     progress: f64,
 }
 
-/// "Sincronizar pelo audio" of the subtitle menu: only when the user asks.
+/// A later change of a sync by ear (it keeps listening while the video plays).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EarChange {
+    session: u64,
+    /// `synced`, `adjusted`, `withdrawn` or `switched`.
+    kind: &'static str,
+    delay_ms: Option<i64>,
+    speed: Option<f64>,
+    parts: Option<usize>,
+    title: Option<String>,
+}
+
+/// The player and the app, as the sync by ear sees them.
+struct EarHost {
+    app: AppHandle,
+    playing: Arc<Playing>,
+    /// mpv title of the subtitle synced (changes when another one is switched to).
+    title: Mutex<String>,
+    language: Option<String>,
+    last_progress: Mutex<Option<std::time::Instant>>,
+    /// Alternatives downloaded: key → index in the list of found subtitles.
+    downloaded: Mutex<HashMap<String, usize>>,
+}
+
+impl EarHost {
+    fn snapshot(&self) -> Option<nuvio_player::PlayerSnapshot> {
+        let state = self.app.state::<AppState>();
+        state.with_player(|p| Ok(p.snapshot())).ok().filter(|s| s.session == self.playing.session)
+    }
+
+    fn fetch(&self, url: &str, name: &str) -> Option<Vec<nuvio_core::autosync::SyncCue>> {
+        let state = self.app.state::<AppState>();
+        let file = tauri::async_runtime::block_on(subtitles::download(&state.addons.client, url, name)).ok()?;
+        let text = std::fs::read(&file).ok()?;
+        let cues = nuvio_core::autosync::parse_cues(&String::from_utf8_lossy(&text), &file.to_string_lossy());
+        (cues.len() >= 20).then_some(cues)
+    }
+}
+
+impl crate::audio_sync::Host for EarHost {
+    fn playhead(&self) -> Option<f64> {
+        self.snapshot().map(|s| s.time_pos)
+    }
+
+    fn still_shown(&self) -> bool {
+        let title = self.title.lock().expect("ear title").clone();
+        self.snapshot().is_some_and(|s| s.sid.as_deref().is_some_and(|sid| s.tracks.iter().any(|t| t.kind == "sub" && t.id.to_string() == sid && t.title.as_deref() == Some(title.as_str()))))
+    }
+
+    fn apply(&self, speed: f64, delay_ms: i64) -> Option<(f64, i64)> {
+        let state = self.app.state::<AppState>();
+        apply_timing(&state, &self.playing, delay_ms, speed, delay_ms).ok().map(|(ms, speed)| (speed, ms))
+    }
+
+    fn current_delay(&self) -> Option<i64> {
+        self.snapshot().map(|s| s.sub_delay_ms)
+    }
+
+    fn audio_language(&self) -> Option<String> {
+        let s = self.snapshot()?;
+        let aid = s.aid.clone()?;
+        s.tracks.iter().find(|t| t.kind == "audio" && t.id.to_string() == aid).and_then(|t| t.lang.clone())
+    }
+
+    fn alternatives(&self, limit: usize) -> Vec<(String, Vec<nuvio_core::autosync::SyncCue>)> {
+        let Some(language) = self.language.clone() else { return Vec::new() };
+        let title = self.title.lock().expect("ear title").clone();
+        let found = self.playing.found.lock().expect("subtitles found").clone();
+        let mut out = Vec::new();
+        for (index, f) in found.iter().enumerate() {
+            if out.len() >= limit {
+                break;
+            }
+            if f.title == title || !services::playback::language_matches(Some(&f.language), &language) {
+                continue;
+            }
+            if let Some(cues) = self.fetch(&f.url, &format!("{}-alt-{index}", self.playing.session)) {
+                let key = format!("alt-{index}");
+                self.downloaded.lock().expect("downloaded").insert(key.clone(), index);
+                out.push((key, cues));
+            }
+        }
+        out
+    }
+
+    fn english_references(&self, limit: usize) -> Vec<(String, Vec<nuvio_core::autosync::SyncCue>)> {
+        let title = self.title.lock().expect("ear title").clone();
+        let found = self.playing.found.lock().expect("subtitles found").clone();
+        let mut out = Vec::new();
+        for (index, f) in found.iter().enumerate() {
+            if out.len() >= limit {
+                return out;
+            }
+            if f.title == title || !services::playback::language_matches(Some(&f.language), "en") {
+                continue;
+            }
+            if let Some(cues) = self.fetch(&f.url, &format!("{}-ref-{index}", self.playing.session)) {
+                out.push((format!("ref-{index}"), cues));
+            }
+        }
+        if out.is_empty() {
+            // As Reshaped: English subtitles from the public OpenSubtitles addon when the addons
+            // returned none (recognition needs one; only asked with the speech model installed).
+            let address = format!("https://opensubtitles-v3.strem.io/subtitles/{}/{}.json", self.playing.video.content_type, self.playing.video.id);
+            let state = self.app.state::<AppState>();
+            let listed = tauri::async_runtime::block_on(async {
+                let bytes = tokio::time::timeout(std::time::Duration::from_secs(15), state.addons.client.get_bytes(&address, 2_000_000)).await.ok()?.ok()?;
+                serde_json::from_slice::<serde_json::Value>(&bytes).ok()
+            });
+            let english: Vec<String> = listed
+                .as_ref()
+                .and_then(|v| v["subtitles"].as_array())
+                .map(|list| list.iter().filter(|s| s["lang"].as_str().is_some_and(|l| services::playback::language_matches(Some(l), "en"))).filter_map(|s| s["url"].as_str().map(str::to_string)).take(limit).collect())
+                .unwrap_or_default();
+            for (k, url) in english.iter().enumerate() {
+                if let Some(cues) = self.fetch(url, &format!("{}-os-{k}", self.playing.session)) {
+                    out.push((format!("os-{k}"), cues));
+                }
+            }
+        }
+        out
+    }
+
+    fn switch_to(&self, key: &str) -> Option<String> {
+        let index = *self.downloaded.lock().expect("downloaded").get(key)?;
+        let state = self.app.state::<AppState>();
+        let title = self.playing.found.lock().expect("subtitles found").get(index)?.title.clone();
+        tauri::async_runtime::block_on(load(&state, &self.playing, index)).ok()?;
+        *self.title.lock().expect("ear title") = title.clone();
+        Some(title)
+    }
+
+    fn progress(&self, value: f64) {
+        let mut last = self.last_progress.lock().expect("ear progress");
+        if value < 1.0 && last.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(150)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        let _ = self.app.emit("subtitle-sync-progress", EarProgress { session: self.playing.session, progress: value });
+    }
+
+    fn changed(&self, change: crate::audio_sync::Change) {
+        use crate::audio_sync::Change;
+        let session = self.playing.session;
+        let event = match change {
+            Change::Synced { delay_ms, speed, parts } => EarChange { session, kind: "synced", delay_ms: Some(delay_ms), speed: Some(speed), parts: Some(parts), title: None },
+            Change::Adjusted { delay_ms, parts } => EarChange { session, kind: "adjusted", delay_ms: Some(delay_ms), speed: None, parts: Some(parts), title: None },
+            Change::Withdrawn => EarChange { session, kind: "withdrawn", delay_ms: None, speed: None, parts: None, title: None },
+            Change::Switched { title } => EarChange { session, kind: "switched", delay_ms: None, speed: None, parts: None, title: Some(title) },
+        };
+        let _ = self.app.emit("subtitle-sync-change", event);
+    }
+}
+
+/// "Pelo áudio do vídeo" of the subtitle menu: only when the user asks. It answers with the first
+/// result, then keeps listening while the video plays (refining the timing and following a delay
+/// that changes along the video) until the subtitle changes, the video ends or it is cancelled.
 #[tauri::command]
 pub async fn player_subtitle_sync_audio(app: AppHandle, state: State<'_, AppState>, session: u64) -> Result<AutoSync, String> {
     state.ensure_unlocked()?;
@@ -188,49 +351,80 @@ pub async fn player_subtitle_sync_audio(app: AppHandle, state: State<'_, AppStat
         Ok(cues) => cues,
         Err(status) => return Ok(status),
     };
-    let cancel = {
-        let mut ear = playing.ear.lock().expect("ear");
-        if ear.is_some() {
-            return Ok(AutoSync::of("busy"));
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        *ear = Some(cancel.clone());
-        cancel
-    };
     let snapshot = state.with_player(|p| Ok(p.snapshot()))?;
+    let title = snapshot
+        .sid
+        .as_deref()
+        .and_then(|sid| snapshot.tracks.iter().find(|t| t.kind == "sub" && t.id.to_string() == sid))
+        .and_then(|t| t.title.clone())
+        .unwrap_or_default();
+    let language = playing.found.lock().expect("subtitles found").iter().find(|f| f.title == title).map(|f| f.language.clone());
+    // A new sync replaces the one still listening.
+    let cancel = Arc::new(AtomicBool::new(false));
+    if let Some(old) = playing.ear.lock().expect("ear").replace(cancel.clone()) {
+        old.store(true, Ordering::Relaxed);
+    }
     let headers: Vec<(String, String)> = playing.video_headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let _ = app.emit("subtitle-sync-progress", EarProgress { session, progress: 0.01 });
     let url = final_address(&playing.video_url, &headers).await;
-    let flag = cancel.clone();
-    let emitter = app.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        let last = Mutex::new(None::<std::time::Instant>);
-        let progress = move |value: f64| {
-            let mut last = last.lock().expect("ear progress");
-            if value < 1.0 && last.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(150)) {
-                return;
-            }
-            *last = Some(std::time::Instant::now());
-            let _ = emitter.emit("subtitle-sync-progress", EarProgress { session, progress: value });
-        };
-        crate::audio_sync::sync_by_ear(&url, &headers, &target, snapshot.duration, snapshot.time_pos, &flag, &progress)
-    })
-    .await;
-    *playing.ear.lock().expect("ear") = None;
-    let outcome = outcome.map_err(|e| e.to_string())?;
-    if cancel.load(Ordering::Relaxed) {
-        return Ok(AutoSync::of("cancelled"));
+    let host = Arc::new(EarHost { app: app.clone(), playing: playing.clone(), title: Mutex::new(title), language: language.clone(), last_progress: Mutex::default(), downloaded: Mutex::default() });
+    let request = crate::audio_sync::Request { url, headers, duration: snapshot.duration, target, target_language: language, stream_key: playing.video_url.clone(), speech: crate::speech::installed() };
+    let (sender, receiver) = std::sync::mpsc::channel();
+    {
+        let (cancel, playing) = (cancel.clone(), playing.clone());
+        std::thread::Builder::new()
+            .name("nuvio-ear-sync".into())
+            .spawn(move || {
+                crate::audio_sync::run(host, request, cancel.clone(), sender);
+                let mut ear = playing.ear.lock().expect("ear");
+                if ear.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel)) {
+                    *ear = None;
+                }
+                drop(ear);
+                crate::speech::release_if_idle();
+            })
+            .map_err(|e| e.to_string())?;
     }
-    match outcome {
-        crate::audio_sync::Outcome::Found(found) => {
-            let delay = (found.shift * 1000.0).round() as i64;
-            let (ms, speed) = apply_timing(&state, &playing, delay, found.scale, delay)?;
-            eprintln!("[autosync] by ear: {ms} ms, speed {speed:.5}, score {:.3}", found.score);
-            Ok(AutoSync { status: "applied-by-ear", offset_ms: Some(ms), speed: Some(speed) })
+    let outcome = tokio::task::spawn_blocking(move || receiver.recv()).await.map_err(|e| e.to_string())?.unwrap_or(crate::audio_sync::Outcome::Cancelled);
+    let _ = app.emit("subtitle-sync-progress", EarProgress { session, progress: 1.0 });
+    Ok(match outcome {
+        crate::audio_sync::Outcome::Found { delay_ms, speed, estimated, parts, method } => {
+            eprintln!("[autosync] by ear: {delay_ms} ms, speed {speed:.5}, {parts} part(s), {method}{}", if estimated { ", estimate" } else { "" });
+            AutoSync { status: "applied-by-ear", offset_ms: Some(delay_ms), speed: Some(speed), estimated: Some(estimated), parts: Some(parts), method: Some(method) }
         }
-        crate::audio_sync::Outcome::NoMatch => Ok(AutoSync::of("no-match")),
-        crate::audio_sync::Outcome::Cancelled => Ok(AutoSync::of("cancelled")),
-        crate::audio_sync::Outcome::Unavailable => Ok(AutoSync::of("unavailable")),
-    }
+        crate::audio_sync::Outcome::NoMatch => AutoSync::of("listening"),
+        crate::audio_sync::Outcome::Cancelled => AutoSync::of("cancelled"),
+        crate::audio_sync::Outcome::Unavailable => AutoSync::of("unavailable"),
+    })
+}
+
+/// State of the English speech model used by the sync by ear.
+#[tauri::command]
+pub fn speech_model_state() -> crate::speech::SpeechState {
+    crate::speech::state()
+}
+
+/// Downloads the speech model (asked from the subtitle menu); progress as `speech-model-progress`.
+#[tauri::command]
+pub async fn speech_model_download(app: AppHandle) -> Result<crate::speech::SpeechState, String> {
+    let emitter = app.clone();
+    let last = Mutex::new(None::<std::time::Instant>);
+    crate::speech::download(move |value| {
+        let mut last = last.lock().expect("speech progress");
+        if value < 1.0 && last.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(200)) {
+            return;
+        }
+        *last = Some(std::time::Instant::now());
+        let _ = emitter.emit("speech-model-progress", value);
+    })
+    .await?;
+    Ok(crate::speech::state())
+}
+
+#[tauri::command]
+pub fn speech_model_remove() -> Result<crate::speech::SpeechState, String> {
+    crate::speech::remove()?;
+    Ok(crate::speech::state())
 }
 
 /// Where an addon's link leads after its redirects, asked once: each stretch heard then goes

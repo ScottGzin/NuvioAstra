@@ -19,6 +19,7 @@ mod p2p;
 mod pip;
 mod selftest;
 mod sources;
+mod speech;
 mod services;
 mod debrid;
 mod downloads;
@@ -545,6 +546,9 @@ fn main() {
             watching::player_subtitle_autosync,
             watching::player_subtitle_sync_audio,
             watching::player_subtitle_sync_cancel,
+            watching::speech_model_state,
+            watching::speech_model_download,
+            watching::speech_model_remove,
             api::parental_guide,
             sources::last_link_has,
             sources::stream_play_youtube,

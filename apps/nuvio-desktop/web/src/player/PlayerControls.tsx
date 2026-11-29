@@ -1,15 +1,17 @@
 // Controls drawn over the video (same commands as the validated test UI). Every control acts on
 // the real player through `player_command`; nothing here is simulated.
 //
-// Look: cyan accents after the app icon. Timeline = track, buffered part (position + mpv's demuxer
-// cache ahead, the same for HTTP and P2P sources), played part with glow and a moving dot; an
-// invisible range input on top handles dragging and keyboard.
+// Look: quiet, borderless icons over a soft shade, with Astra's cyan kept for what matters (the
+// play button, the played part, what is turned on). Timeline = track, buffered part (position +
+// mpv's demuxer cache ahead, the same for HTTP and P2P sources), played part and a dot; under the
+// pointer it thickens and shows the time it would jump to. An invisible range input on top handles
+// dragging and keyboard. The clock switches between the total and the time left (remembered).
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import type { PlayerSnapshot, ResizeMode, Track } from "../types";
 import { EnhanceMenu } from "./EnhanceMenu";
-import { ChapterTicks, ChaptersMenu } from "./PlayerExtras";
+import { ChapterTicks, ChaptersMenu, PopSelect } from "./PlayerExtras";
 import { reachedEnd } from "./episodes";
 import { t } from "../i18n";
 
@@ -23,6 +25,15 @@ export function formatTime(seconds: number): string {
   const m = Math.floor((s % 3600) / 60);
   const r = s % 60;
   return (h ? `${h}:${String(m).padStart(2, "0")}` : `${m}`) + `:${String(r).padStart(2, "0")}`;
+}
+
+const REMAINING_KEY = "nuvio.player.remaining";
+function readRemaining(): boolean {
+  try {
+    return localStorage.getItem(REMAINING_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 export function trackLabel(t: Track): string {
@@ -101,6 +112,17 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
   const wasHeld = useRef(false);
   const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const [mode, setMode] = useState<ResizeMode>("fit");
+  const [hover, setHover] = useState<number | null>(null);
+  const [remaining, setRemaining] = useState(readRemaining);
+  const toggleRemaining = () => {
+    const next = !remaining;
+    setRemaining(next);
+    try {
+      localStorage.setItem(REMAINING_KEY, next ? "1" : "0");
+    } catch {
+      /* only a preference */
+    }
+  };
   const duration = s?.duration ?? 0;
   const timePos = s?.timePos ?? 0;
   const position = seekDraft ?? (duration > 0 ? timePos / duration : 0);
@@ -125,7 +147,7 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
 
   const volumeControl = (
     <label className="volume">
-      <button className="pc-icon" aria-label={s?.mute ? t("Ativar som") : t("Silenciar")} onClick={() => void api.playerCommand({ type: "setMute", mute: !s?.mute })}>
+      <button className="pc-icon" aria-label={s?.mute ? t("Ativar som") : t("Silenciar")} title={`${s?.mute ? t("Ativar som") : t("Silenciar")} (M)`} onClick={() => void api.playerCommand({ type: "setMute", mute: !s?.mute })}>
         {s?.mute ? Icons.muted : Icons.volume}
       </button>
       <input
@@ -145,11 +167,25 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
     <div className="controls" onDoubleClick={onToggleFullscreen}>
       {status && <div className="player-status">{status}</div>}
       {!live && duration > 0 && (
-        <div className="timeline" onDoubleClick={(e) => e.stopPropagation()}>
+        <div
+          className={`timeline ${seekDraft !== null ? "dragging" : ""}`}
+          onDoubleClick={(e) => e.stopPropagation()}
+          onPointerMove={(e) => {
+            const box = e.currentTarget.getBoundingClientRect();
+            setHover(box.width > 0 ? Math.min(1, Math.max(0, (e.clientX - box.left) / box.width)) : null);
+          }}
+          onPointerLeave={() => setHover(null)}
+        >
           <div className="timeline-track" />
           <div className="timeline-buffered" style={{ width: pct(buffered) }} />
+          {hover !== null && <div className="timeline-hint" style={{ width: pct(hover) }} />}
           <div className="timeline-played" style={{ width: pct(position) }} />
           <div className="timeline-dot" style={{ left: pct(position) }} />
+          {(hover ?? seekDraft) !== null && (
+            <div className="timeline-tip" style={{ left: `clamp(28px, ${pct(seekDraft ?? hover ?? 0)}, calc(100% - 28px))` }} aria-hidden>
+              {formatTime((seekDraft ?? hover ?? 0) * duration)}
+            </div>
+          )}
           {s && <ChapterTicks snapshot={s} />}
           <input
             className="seek"
@@ -171,18 +207,18 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
         </div>
       )}
       <div className="row" onDoubleClick={(e) => e.stopPropagation()}>
-        <button className="pc-btn pc-play" aria-label={s?.paused ? t("Reproduzir") : t("Pausar")} onClick={() => void api.playerCommand({ type: "togglePause" })}>
+        <button className="pc-btn pc-play" aria-label={s?.paused ? t("Reproduzir") : t("Pausar")} title={`${s?.paused ? t("Reproduzir") : t("Pausar")} (K)`} onClick={() => void api.playerCommand({ type: "togglePause" })}>
           {s?.paused ? Icons.play : Icons.pause}
         </button>
         {!live && (
           <>
-            <button className="pc-btn pc-skip" aria-label={t("Voltar 10 s")} onClick={() => void api.playerCommand({ type: "seek", seconds: -10, relative: true })}>
+            <button className="pc-btn pc-skip" aria-label={t("Voltar 10 s")} title={`${t("Voltar 10 s")} (←)`} onClick={() => void api.playerCommand({ type: "seek", seconds: -10, relative: true })}>
               {Icons.back}<span>10</span>
             </button>
             <button
               className={`pc-btn pc-skip ${holdSpeed ? "holdable" : ""}`}
               aria-label={t("Avançar 10 s")}
-              title={holdSpeed ? t("Segure para acelerar ({speed}x)", { speed: decimalSpeed(holdSpeed) }) : undefined}
+              title={holdSpeed ? t("Segure para acelerar ({speed}x)", { speed: decimalSpeed(holdSpeed) }) : `${t("Avançar 10 s")} (→)`}
               onPointerDown={startHold}
               onPointerUp={() => { wasHeld.current = endHold(); }}
               onPointerLeave={() => { if (hold.current) wasHeld.current = endHold(); }}
@@ -195,16 +231,23 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
               }}
               data-testid="skip-forward"
             >
-              <span>10</span>{Icons.forward}
+              {Icons.forward}<span>10</span>
             </button>
-            <span className="time">
-              <b>{formatTime(timePos)}</b> <span className="time-sep">/</span> {formatTime(duration)}
-            </span>
+            {volumeControl}
+            <button
+              className="time"
+              onClick={toggleRemaining}
+              title={remaining ? t("Mostrar duração total") : t("Mostrar tempo restante")}
+              data-testid="player-time"
+            >
+              <b>{formatTime(timePos)}</b> <span className="time-sep">/</span> {remaining && duration > 0 ? `−${formatTime(duration - timePos)}` : formatTime(duration)}
+            </button>
           </>
         )}
         {/* Live: play/pause, volume, then the AO VIVO mark. */}
         {live && <span className="pc-live-volume">{volumeControl}</span>}
         {live && <span className="live-dot">{t("AO VIVO")}</span>}
+        {(next || onEpisodes || onSources) && <span className="pc-divider" aria-hidden />}
         {next && (
           <button className="pc-btn pc-next" aria-label={t("Próximo episódio")} title={next.label} disabled={next.disabled} data-testid="next-episode" onClick={next.open}>
             {Icons.next}<span>{t("Próximo episódio")}</span>
@@ -222,7 +265,6 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
         )}
         <span className="spacer" />
         <div className="pc-panel">
-          {!live && volumeControl}
           {audioMenu}
           {!audioMenu && audio.length > 1 && (
             <select className="pc-select" aria-label={t("Faixa de áudio")} value={s?.aid ?? "no"} onChange={(e) => void api.playerCommand({ type: "setAudioTrack", id: e.target.value })}>
@@ -237,28 +279,37 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
             </select>
           )}
           {!live && (
-            <select className="pc-select pc-plain" aria-label={t("Velocidade")} value={String(s?.speed ?? 1)} onChange={(e) => void api.playerCommand({ type: "setSpeed", speed: Number(e.target.value) })}>
-              {[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => <option key={v} value={String(v)}>{v}x</option>)}
-            </select>
+            <PopSelect
+              label={t("Velocidade")}
+              value={String(s?.speed ?? 1)}
+              options={[0.5, 0.75, 1, 1.25, 1.5, 2].map((v) => ({ value: String(v), label: `${decimalSpeed(v)}x` }))}
+              onChange={(v) => void api.playerCommand({ type: "setSpeed", speed: Number(v) })}
+              testId="player-speed"
+            />
           )}
           {!live && (
-            <select className="pc-select pc-pill" aria-label={t("Modo de imagem")} value={mode} onChange={(e) => {
-              const next = e.target.value as ResizeMode;
-              setMode(next);
-              void api.playerCommand({ type: "setResizeMode", mode: next });
-            }}>
-              <option value="fit">{t("Ajustar")}</option>
-              <option value="fill">{t("Preencher")}</option>
-              <option value="zoom">{t("Zoom")}</option>
-              <option value="stretch">{t("Esticar")}</option>
-            </select>
+            <PopSelect<ResizeMode>
+              label={t("Modo de imagem")}
+              value={mode}
+              options={[
+                { value: "fit", label: t("Ajustar") },
+                { value: "fill", label: t("Preencher") },
+                { value: "zoom", label: t("Zoom") },
+                { value: "stretch", label: t("Esticar") },
+              ]}
+              onChange={(next) => {
+                setMode(next);
+                void api.playerCommand({ type: "setResizeMode", mode: next });
+              }}
+              testId="player-mode"
+            />
           )}
           {!live && s && <ChaptersMenu snapshot={s} />}
           {!live && s && <EnhanceMenu key={`enhance-${s.session}`} snapshot={s} />}
           {onDownload && <button className="pc-icon" aria-label={t("Baixar este vídeo")} title={t("Baixar este vídeo")} data-testid="player-download" onClick={onDownload}>{Icons.download}</button>}
-          {onPictureInPicture && <button className="pc-icon" aria-label={t("Picture-in-picture")} onClick={onPictureInPicture}>{Icons.pip}</button>}
+          {onPictureInPicture && <button className="pc-icon" aria-label={t("Picture-in-picture")} title={`${t("Picture-in-picture")} (P)`} onClick={onPictureInPicture}>{Icons.pip}</button>}
           {onClose && <button className="pc-icon" aria-label={t("Fechar")} onClick={onClose}>{Icons.close}</button>}
-          <button className="pc-icon" aria-label={fullscreen ? t("Sair da tela cheia") : t("Tela cheia")} onClick={onToggleFullscreen}>
+          <button className="pc-icon" aria-label={fullscreen ? t("Sair da tela cheia") : t("Tela cheia")} title={`${fullscreen ? t("Sair da tela cheia") : t("Tela cheia")} (F)`} onClick={onToggleFullscreen}>
             {fullscreen ? Icons.exitFullscreen : Icons.fullscreen}
           </button>
         </div>

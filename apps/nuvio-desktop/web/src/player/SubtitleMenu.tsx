@@ -3,11 +3,12 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { api, type AutoSyncResult } from "../api";
+import { api, type AutoSyncResult, type SpeechModelState } from "../api";
 import type { PlayerSnapshot, ProfileSettings, SubtitleSettings } from "../types";
 import { useSubtitles } from "./subtitles";
 import { decimal, t } from "../i18n";
-import { cancelEarSync, clearEarSync, startEarSync, useEarSync } from "./earSync";
+import { cancelEarSync, clearEarSync, startEarSync, useEarSync, type EarChange } from "./earSync";
+import { listen } from "../tauri";
 
 /** Embedded subtitle formats that are text (pictures such as PGS have no lines to compare). */
 const TEXT_CODECS = ["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text", "microdvd", "subviewer"];
@@ -18,8 +19,18 @@ function syncMessage(r: AutoSyncResult, byEar: boolean): string {
   switch (r.status) {
     case "applied":
       return t("Sincronizada: atraso de {value} s.", { value: decimal((r.offsetMs ?? 0) / 1000, 2) }) + speed;
-    case "applied-by-ear":
-      return t("Sincronizada pelo áudio: atraso de {value} s.", { value: decimal((r.offsetMs ?? 0) / 1000, 2) }) + speed;
+    case "applied-by-ear": {
+      const how = r.method === "speech recognition"
+        ? " " + t("Encontrada pelas palavras faladas.")
+        : r.method === "another subtitle"
+          ? " " + t("Outra legenda do mesmo idioma combinava melhor com o áudio e foi escolhida.")
+          : "";
+      const parts = (r.parts ?? 1) > 1 ? " " + t("O atraso muda ao longo do vídeo: cada parte recebe o seu.") : "";
+      const early = r.estimated ? " " + t("É uma primeira estimativa e continua sendo conferida enquanto você assiste.") : "";
+      return t("Sincronizada pelo áudio: atraso de {value} s.", { value: decimal((r.offsetMs ?? 0) / 1000, 2) }) + speed + how + parts + early;
+    }
+    case "listening":
+      return t("Ainda não deu para ter certeza. Continuo ouvindo enquanto você assiste e aviso quando encontrar.");
     case "no-reference":
       return t("O vídeo não tem legenda embutida para comparar. Ajuste o atraso acima.");
     case "no-match":
@@ -37,6 +48,97 @@ function syncMessage(r: AutoSyncResult, byEar: boolean): string {
     default:
       return t("Escolha uma legenda primeiro.");
   }
+}
+
+/** A later change of the sync by ear, in words. */
+function changeMessage(c: EarChange): string {
+  const value = decimal((c.delayMs ?? 0) / 1000, 2);
+  switch (c.kind) {
+    case "synced":
+      return t("Legenda sincronizada pelo áudio: atraso de {value} s.", { value });
+    case "adjusted":
+      return t("O atraso mudou nesta parte do vídeo: agora {value} s.", { value });
+    case "withdrawn":
+      return t("A sincronização pelo áudio não se confirmou e foi desfeita.");
+    default:
+      return t("Trocada por outra legenda que combina com o áudio: {value}", { value: c.title ?? "" });
+  }
+}
+
+/** How long a later change stays on screen when the menu is closed. */
+const CHANGE_SHOWN_MS = 6000;
+
+/** A later change, shown over the video for a few seconds. */
+function EarNotice({ change }: { change: EarChange & { at: number } }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const left = change.at + CHANGE_SHOWN_MS - Date.now();
+    if (left <= 0) return;
+    const timer = window.setTimeout(() => tick((n) => n + 1), left);
+    return () => window.clearTimeout(timer);
+  }, [change]);
+  if (Date.now() - change.at >= CHANGE_SHOWN_MS) return null;
+  return (
+    <div className="pc-ear pc-ear-compact pc-ear-notice" role="status" data-testid="ear-sync-notice">
+      <span className="pc-ear-label">{changeMessage(change)}</span>
+    </div>
+  );
+}
+
+/** The optional English speech model: downloaded once on request, used by the sync by ear. */
+function SpeechModel() {
+  const [state, setState] = useState<SpeechModelState | null>(null);
+  const [progress, setProgress] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    api.speechModelState().then((s) => alive && setState(s), () => {});
+    const stop = listen<number>("speech-model-progress", (e) => setProgress(e));
+    return () => {
+      alive = false;
+      stop();
+    };
+  }, []);
+  if (!state) return null;
+  const download = async () => {
+    setError(null);
+    setProgress(0);
+    setState({ ...state, downloading: true });
+    try {
+      setState(await api.speechModelDownload());
+    } catch (e) {
+      setError(String(e));
+      setState(await api.speechModelState());
+    }
+  };
+  const remove = async () => {
+    setError(null);
+    try {
+      setState(await api.speechModelRemove());
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+  return (
+    <div className="pc-speech" data-testid="speech-model">
+      <div className="pc-speech-text">
+        <b>{t("Reconhecer palavras em inglês")}</b>
+        <small>
+          {state.installed
+            ? t("Ativado: a sincronização pelo áudio também compara as palavras faladas com legendas em inglês. Roda só no computador.")
+            : t("Mais rápido e preciso quando o áudio é em inglês. Baixa {value} MB uma vez e roda só no computador.", { value: state.sizeMb })}
+        </small>
+        {error && <small className="pc-speech-error">{t("Não foi possível baixar o modelo de voz.")}</small>}
+      </div>
+      {state.downloading ? (
+        <output className="pc-speech-progress" data-testid="speech-model-progress">{Math.round(progress * 100)}%</output>
+      ) : state.installed ? (
+        <button className="pc-level" data-testid="speech-model-remove" onClick={() => void remove()}>{t("Remover")}</button>
+      ) : (
+        <button className="pc-level" data-testid="speech-model-download" onClick={() => void download()}>{t("Baixar")}</button>
+      )}
+    </div>
+  );
 }
 
 /** Bar of the sync by ear, with its cancel button. */
@@ -171,6 +273,14 @@ function Adjust({ snapshot }: { snapshot: PlayerSnapshot }) {
         </button>
       )}
       {message && <p className="pc-enhance-note" data-testid="subtitle-autosync-result">{message}</p>}
+      {ear?.change && <p className="pc-enhance-note" data-testid="subtitle-autosync-change">{changeMessage(ear.change)}</p>}
+      {ear && !ear.running && ear.following && (
+        <div className="pc-ear-follow" data-testid="ear-sync-following">
+          <small>{t("Ouvindo o vídeo para manter a legenda no tempo.")}</small>
+          <button className="pc-level pc-ear-cancel" data-testid="ear-sync-stop" onClick={() => cancelEarSync(snapshot.session)}>{t("Parar")}</button>
+        </div>
+      )}
+      <SpeechModel />
       {/* Before the settings arrive the section keeps its place (hidden), so the menu doesn't grow
           upward under the pointer. */}
       {(() => {
@@ -243,6 +353,7 @@ export function SubtitleMenu({ snapshot }: { snapshot: PlayerSnapshot }) {
       </button>
       {/* Outside the controls (which fade when idle), so it stays in view while it works. */}
       {!open && ear?.running && createPortal(<EarProgressBar session={snapshot.session} progress={ear.progress} compact />, root.current?.closest(".full-player") ?? document.body)}
+      {!open && !ear?.running && ear?.change && createPortal(<EarNotice change={ear.change} />, root.current?.closest(".full-player") ?? document.body)}
       {open && (
         <div className="pc-enhance-menu" data-testid="subtitle-menu">
           <div className="pc-tabs" role="tablist">

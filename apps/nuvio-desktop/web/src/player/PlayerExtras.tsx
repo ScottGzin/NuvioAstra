@@ -85,6 +85,48 @@ export function EpisodePicker({ meta, current, onPick }: { meta: MetaDetails; cu
   );
 }
 
+// ---------------------------------------------------------------- small choice menu
+
+/** A choice in the player bar (speed, image mode): a quiet button that opens a short list, in the
+ * same look as the other player menus (the system's own select list does not follow the theme). */
+export function PopSelect<T extends string>({ label, value, options, onChange, testId }: {
+  label: string;
+  value: T;
+  options: { value: T; label: string }[];
+  onChange(value: T): void;
+  testId?: string;
+}) {
+  const { open, setOpen, ref } = usePopover();
+  const current = options.find((o) => o.value === value);
+  return (
+    <div className="pc-popover-wrap" ref={ref}>
+      <button className="pc-choice" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen(!open)} data-testid={testId}>
+        {current?.label ?? value}
+        <svg viewBox="0 0 10 6" width="10" height="6" aria-hidden><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
+      </button>
+      {open && (
+        <div className="pc-popover pc-choice-pop" role="menu" aria-label={label}>
+          <div className="pc-popover-title">{label}</div>
+          {options.map((o) => (
+            <button
+              key={o.value}
+              role="menuitemradio"
+              aria-checked={o.value === value}
+              className={`pc-choice-item ${o.value === value ? "current" : ""}`}
+              onClick={() => {
+                onChange(o.value);
+                setOpen(false);
+              }}
+            >
+              {o.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- chapters
 
 export function ChaptersMenu({ snapshot }: { snapshot: PlayerSnapshot }) {

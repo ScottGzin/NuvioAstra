@@ -106,7 +106,7 @@ export interface P2pSettings { enabled: boolean; enableUpload: boolean; hideTorr
 export interface ProfileSettings { player: PlayerSettings; home: HomeCatalogSettings; p2p: P2pSettings; debrid: DebridSettings; search: SearchSettings; sources: SourceSettings; trailer: TrailerSettings; playback: PlaybackExtras; screens: ScreenSettings; tmdb: TmdbSettings; simkl: SimklSettings; mdblist: MdbListSettings }
 /** The collection editor (Settings → Coleções). */
 export interface EditSource { addonId: string; contentType: string; catalogId: string; genre: string | null; label: string }
-export interface EditFolder { id: string; title: string; coverImage: string | null; coverEmoji: string | null; tileShape: string; hideTitle: boolean; sources: EditSource[]; otherSources: number }
+export interface EditFolder { id: string; title: string; coverImage: string | null; coverEmoji: string | null; focusGif?: string | null; tileShape: string; hideTitle: boolean; sources: EditSource[]; otherSources: number }
 export interface EditCollection { id: string; title: string; backdrop: string | null; viewMode: string; showAllTab: boolean; pinToTop: boolean; folders: EditFolder[] }
 export interface CollectionCatalogOption { addonId: string; addonName: string; contentType: string; catalogId: string; label: string; genres: string[] }
 /** Details page, Continue watching and poster preferences (this computer only). */

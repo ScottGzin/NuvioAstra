@@ -5,8 +5,8 @@
 // Every change is saved by itself (a moment after the last one, and when the page is left), so
 // there is no "save" button. One collection is open at a time; its folders show as small covers,
 // and only the folder picked is open for editing, so a long collection never becomes a long page.
-// The cover format (pôster, paisagem, quadrado) is chosen once per collection, in its header, and
-// written to every folder (the account keeps it per folder, as the original does).
+// The cover format (paisagem by default, pôster, quadrado) is chosen once per collection, in its
+// header, and written to every folder (the account keeps it per folder, as the original does).
 
 import { useEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
@@ -16,12 +16,13 @@ import { t } from "../i18n";
 
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 const SAVE_DELAY = 700;
-const SHAPES: [string, string][] = [["poster", "Pôster"], ["landscape", "Paisagem"], ["square", "Quadrado"]];
+const SHAPES: [string, string][] = [["landscape", "Paisagem"], ["poster", "Pôster"], ["square", "Quadrado"]];
+const DEFAULT_SHAPE = "landscape";
 
 /** The collection's cover format: the folders' one, or "" when they differ. */
 function shapeOf(c: EditCollection): string {
   const shapes = new Set(c.folders.map((f) => f.tileShape));
-  return shapes.size === 1 ? [...shapes][0] : shapes.size === 0 ? "poster" : "";
+  return shapes.size === 1 ? [...shapes][0] : shapes.size === 0 ? DEFAULT_SHAPE : "";
 }
 
 function move<T>(list: T[], index: number, dir: -1 | 1): T[] {
@@ -97,6 +98,10 @@ function FolderEditor({ folder, catalogs, onChange, onRemove, onMove }: {
         <label className="ce-wide">
           <span>{t("Imagem da capa (endereço)")}</span>
           <input value={folder.coverImage ?? ""} placeholder="https://…" spellCheck={false} onChange={(e) => onChange({ ...folder, coverImage: e.target.value || null })} data-testid="ce-folder-cover" />
+        </label>
+        <label className="ce-wide" title={t("GIF, WebP ou vídeo curto que anima quando o mouse passa sobre a pasta.")}>
+          <span>{t("Capa animada (endereço)")}</span>
+          <input value={folder.focusGif ?? ""} placeholder="https://….gif" spellCheck={false} onChange={(e) => onChange({ ...folder, focusGif: e.target.value || null })} data-testid="ce-folder-gif" />
         </label>
         <label className="ce-check">
           <input type="checkbox" checked={folder.hideTitle} onChange={(e) => onChange({ ...folder, hideTitle: e.target.checked })} />
@@ -279,13 +284,13 @@ export function CollectionsEditor() {
                   <button
                     className="ce-tile ce-tile-add"
                     onClick={() => {
-                      const f: EditFolder = { id: newId("folder"), title: t("Nova pasta"), coverImage: null, coverEmoji: "🎬", tileShape: shape || "poster", hideTitle: false, sources: [], otherSources: 0 };
+                      const f: EditFolder = { id: newId("folder"), title: t("Nova pasta"), coverImage: null, coverEmoji: "🎬", tileShape: shape || DEFAULT_SHAPE, hideTitle: false, sources: [], otherSources: 0 };
                       edit(c.id, { folders: [...c.folders, f] });
                       setFolderOpen(f.id);
                     }}
                     data-testid="ce-add-folder"
                   >
-                    <span className={`ce-tile-art ${shape || "poster"}`}><span className="ce-tile-emoji">＋</span></span>
+                    <span className={`ce-tile-art ${shape || DEFAULT_SHAPE}`}><span className="ce-tile-emoji">＋</span></span>
                     <span className="ce-tile-name">{t("Nova pasta")}</span>
                   </button>
                 </div>

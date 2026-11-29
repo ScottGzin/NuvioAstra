@@ -40,7 +40,6 @@ struct StoredFolder {
     title: String,
     cover_image_url: Option<String>,
     focus_gif_url: Option<String>,
-    focus_gif_enabled: bool,
     cover_emoji: Option<String>,
     tile_shape: String,
     hide_title: bool,
@@ -57,9 +56,8 @@ impl Default for StoredFolder {
             title: String::new(),
             cover_image_url: None,
             focus_gif_url: None,
-            focus_gif_enabled: true,
             cover_emoji: None,
-            tile_shape: "poster".into(),
+            tile_shape: "landscape".into(),
             hide_title: false,
             sources: Vec::new(),
             catalog_sources: Vec::new(),
@@ -202,6 +200,15 @@ fn direct_image(url: &str) -> String {
     url.to_string()
 }
 
+/// `poster`, `landscape` or `square`; anything else (or nothing) is landscape, Astra's default.
+fn shape_of(value: &str) -> &'static str {
+    match value.trim().to_lowercase().as_str() {
+        "poster" => "poster",
+        "square" => "square",
+        _ => "landscape",
+    }
+}
+
 fn genre_of(value: &Option<String>) -> Option<String> {
     clean(value).filter(|g| !g.eq_ignore_ascii_case("none"))
 }
@@ -297,12 +304,10 @@ fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_
         });
     }
     let cover = image_url(&folder.cover_image_url);
-    let gif = image_url(&folder.focus_gif_url).filter(|_| folder.focus_gif_enabled);
-    let shape = match folder.tile_shape.to_lowercase().as_str() {
-        "landscape" | "wide" => "landscape",
-        "square" => "square",
-        _ => "poster",
-    };
+    // `focusGifEnabled` is the TV's switch; the computer and phone app ignore it and keep their own
+    // per-device choice, on by default (`CollectionMobileSettingsRepository`), so the GIF always plays.
+    let gif = image_url(&folder.focus_gif_url);
+    let shape = shape_of(&folder.tile_shape);
     FolderView {
         id: folder.id.clone(),
         title: folder.title.clone(),
@@ -379,6 +384,9 @@ pub struct EditFolder {
     pub title: String,
     pub cover_image: Option<String>,
     pub cover_emoji: Option<String>,
+    /// The animated cover (GIF/WebP or a short video), played under the pointer.
+    #[serde(default)]
+    pub focus_gif: Option<String>,
     /// `poster`, `landscape` or `square`.
     pub tile_shape: String,
     pub hide_title: bool,
@@ -422,7 +430,8 @@ pub fn editable(value: &Value, manifests: &[AddonManifest]) -> Vec<EditCollectio
                         title: f.title.clone(),
                         cover_image: clean(&f.cover_image_url),
                         cover_emoji: clean(&f.cover_emoji),
-                        tile_shape: f.tile_shape.clone(),
+                        focus_gif: clean(&f.focus_gif_url),
+                        tile_shape: shape_of(&f.tile_shape).into(),
                         hide_title: f.hide_title,
                         other_sources: other.len(),
                         sources: addon
@@ -501,7 +510,8 @@ pub fn apply(value: &Value, edits: &[EditCollection]) -> Value {
                     set(&mut fo, "title", Value::String(f.title.trim().to_string()));
                     set(&mut fo, "coverImageUrl", text_or_null(&f.cover_image));
                     set(&mut fo, "coverEmoji", text_or_null(&f.cover_emoji));
-                    set(&mut fo, "tileShape", Value::String(match f.tile_shape.as_str() { "landscape" | "square" => f.tile_shape.clone(), _ => "poster".into() }));
+                    set(&mut fo, "focusGifUrl", text_or_null(&f.focus_gif));
+                    set(&mut fo, "tileShape", Value::String(shape_of(&f.tile_shape).into()));
                     set(&mut fo, "hideTitle", Value::Bool(f.hide_title));
                     set(&mut fo, "sources", Value::Array(sources));
                     set(&mut fo, "catalogSources", Value::Array(Vec::new()));
@@ -547,8 +557,8 @@ pub fn catalog_options(manifests: &[AddonManifest]) -> Vec<CatalogOption> {
 mod tests {
     #[test]
     fn page_links_become_the_image_itself() {
-        let gh = Some("https://github.com/higuzord/brazukaotaku/blob/main/est%C3%BAdios/a1.gif".to_string());
-        assert_eq!(image_url(&gh).as_deref(), Some("https://raw.githubusercontent.com/higuzord/brazukaotaku/main/est%C3%BAdios/a1.gif"));
+        let gh = Some("https://github.com/dono/repositorio/blob/main/est%C3%BAdios/capa.gif".to_string());
+        assert_eq!(image_url(&gh).as_deref(), Some("https://raw.githubusercontent.com/dono/repositorio/main/est%C3%BAdios/capa.gif"));
         let raw = Some(" https://github.com/o/r/raw/main/x/y.webp?raw=true ".to_string());
         assert_eq!(image_url(&raw).as_deref(), Some("https://raw.githubusercontent.com/o/r/main/x/y.webp"));
         let repo = Some("https://github.com/o/r".to_string());
@@ -618,9 +628,10 @@ mod tests {
         );
         assert_eq!(f1.skipped_sources, 2);
         let f2 = &c.folders[1];
-        assert_eq!(f2.image.as_deref(), Some("https://img/a.jpg"), "GIF turned off in the folder");
+        assert_eq!(f2.image.as_deref(), Some("https://img/a.gif"), "focusGifEnabled is the TV's switch: the GIF still plays here");
+        assert_eq!(f2.still_image.as_deref(), Some("https://img/a.jpg"));
         assert_eq!(f2.sources[0].genre, None, "\"None\" is no genre");
-        assert_eq!(f2.shape, "poster");
+        assert_eq!(f2.shape, "landscape", "no shape given: landscape by default");
     }
 
     #[test]
@@ -643,6 +654,7 @@ mod tests {
         assert_eq!(out[0]["viewMode"], "ROWS");
         let folder = &out[0]["folders"][0];
         assert_eq!(folder["focusGifUrl"], "https://g.gif");
+        assert_eq!(folder["tileShape"], "poster", "a shape chosen stays");
         let sources = folder["sources"].as_array().unwrap();
         assert_eq!(sources.len(), 3);
         assert_eq!(sources[1]["genre"], "Drama");

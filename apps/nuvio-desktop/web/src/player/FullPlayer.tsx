@@ -248,7 +248,9 @@ export function FullPlayer() {
   ) : null;
 
   return (
-    <div className={`full-player ${visible || choosingNext ? "" : "chrome-hidden"}`} onMouseMove={poke}>
+    // Only a pointer that really moved shows the controls: the browser also sends a still "move"
+    // when something under the pointer changes (a progress bar), which must not keep them up.
+    <div className={`full-player ${visible || choosingNext ? "" : "chrome-hidden"}`} onMouseMove={(e) => { if (e.movementX || e.movementY) poke(); }}>
       <div className="player-hit" onPointerDown={onVideoDown} onPointerUp={onVideoUp} onPointerLeave={() => { if (press.current) { window.clearTimeout(press.current.timer); press.current = null; endHold(); } }} onWheel={onWheel} data-testid="player-hit" />
       <div className="full-player-top">
         <button className="back" onClick={() => void leave()} aria-label={t("Voltar")}>←</button>
