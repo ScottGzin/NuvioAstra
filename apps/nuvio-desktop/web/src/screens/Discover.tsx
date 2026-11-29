@@ -173,12 +173,13 @@ export function Discover({ onOpen }: Props) {
               <select
                 className="select pill-select"
                 data-testid="discover-type"
-                value={group === "anime" ? "all" : group}
+                value={group}
                 onChange={(e) => chooseGroup(e.target.value as Group)}
               >
                 <option value="all">{t("Todos")}</option>
                 <option value="movie">{t("Filmes")}</option>
                 <option value="series">{t("Séries")}</option>
+                <option value="anime">{t("Anime")}</option>
               </select>
             </label>
             {shown && (

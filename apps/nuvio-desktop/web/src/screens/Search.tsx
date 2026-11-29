@@ -223,8 +223,24 @@ export function Search({ onOpen }: Props) {
   const discoverDuplicatesRef = useRef(0);
   discoverDuplicatesRef.current = discoverDuplicates;
 
+  // Anime groups the catalogs of type "anime" plus movie/series catalogs named after anime (the
+  // same rule as the Discover tab). The source keeps the addon's real type inside its key, so its
+  // pages still load normally.
+  const isAnimeSource = (source: DiscoverSource) =>
+    source.contentType.toLowerCase() === "anime" || /anime/i.test(source.catalogName);
   const discoverSource = discover?.sources.find((s) => s.key === discoverSourceKey) ?? null;
-  const catalogOptions = discover?.sources.filter((s) => s.contentType === discoverType) ?? [];
+  // "Anime" is always offered, right after "Séries" (the addons rarely declare it as a type).
+  const discoverTypes = useMemo(() => {
+    const types = discover?.typeOptions ?? [];
+    if (types.includes("anime")) return types;
+    const next = [...types];
+    const afterSeries = next.indexOf("series");
+    next.splice(afterSeries >= 0 ? afterSeries + 1 : next.length, 0, "anime");
+    return next;
+  }, [discover]);
+  const catalogOptions = discover?.sources.filter((s) =>
+    discoverType === "anime" ? isAnimeSource(s) : s.contentType === discoverType,
+  ) ?? [];
   const discoverSourceRef = useRef<DiscoverSource | null>(null);
   discoverSourceRef.current = discoverSource;
   const discoverGenreRef = useRef("");
@@ -336,8 +352,11 @@ export function Search({ onOpen }: Props) {
   };
   const selectDiscoverType = (type: string) => {
     setDiscoverType(type);
-    const first = discover?.sources.find((s) => s.contentType === type);
+    const first = discover?.sources.find((s) =>
+      type === "anime" ? isAnimeSource(s) : s.contentType === type,
+    );
     if (first) selectDiscoverSource(first);
+    else setDiscoverSourceKey("");
   };
 
   return (
@@ -363,7 +382,7 @@ export function Search({ onOpen }: Props) {
             <>
               <div className="discover-filters">
                 <select aria-label={t("Tipo")} value={discoverType} onChange={(e) => selectDiscoverType(e.target.value)}>
-                  {discover.typeOptions.map((type) => (
+                  {discoverTypes.map((type) => (
                     <option key={type} value={type}>{mediaTypeLabel(type)}</option>
                   ))}
                 </select>
