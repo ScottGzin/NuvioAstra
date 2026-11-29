@@ -11,6 +11,7 @@
 use crate::{HomeCatalogSettings, LegacyStore, StoreError};
 use serde::{Deserialize, Serialize};
 
+pub const CUSTOM_POSTER_SCREENS: &[&str] = &["home", "continue_watching", "collections", "library", "search", "details"];
 pub const RESIZE_MODES: &[&str] = &["Fit", "Fill", "Zoom", "Stretch"];
 pub const FONT_SIZE_RANGE: (i64, i64) = (6, 40); // desktop `subtitleFontSizeRangeSp`
 pub const OUTLINE_WIDTH_RANGE: (i64, i64) = (1, 5);
@@ -41,6 +42,9 @@ pub struct SubtitleSettings {
     pub blur: i64,
     pub align: String,
     pub override_ass: bool,
+    /// Astra port of the original `AutoSyncPreferencesRepository`: compare the selected subtitle
+    /// with the other subtitle timelines of this title and apply a validated constant delay.
+    pub auto_sync_enabled: bool,
 }
 
 /// Astra only: the player's picture options (`nuvio_player::Picture`).
@@ -112,6 +116,7 @@ impl Default for SubtitleSettings {
             blur: 0,
             align: "center".into(),
             override_ass: false,
+            auto_sync_enabled: true,
         }
     }
 }
@@ -144,6 +149,13 @@ pub struct PlayerSettings {
     pub picture: PictureSettings,
     /// `skip_intro_enabled`: the skip buttons (and the services that give their times).
     pub skip_segments_enabled: bool,
+    /// Original `animeSkipEnabled`: Anime-Skip needs the user's own client id (in provider
+    /// credentials) and an AniList id mapped from the title. Off by default, as in the original.
+    #[serde(default)]
+    pub anime_skip_enabled: bool,
+    /// Original `introSubmitEnabled`: show the "submit times" button in the player.
+    #[serde(default)]
+    pub intro_submit_enabled: bool,
     /// `auto_skip_segment_types`: `intro`, `recap`, `outro`, `movie-credits`.
     pub auto_skip_segments: Vec<String>,
     /// `PERCENTAGE` or `MINUTES_BEFORE_END`: when the next-episode card shows.
@@ -152,18 +164,80 @@ pub struct PlayerSettings {
     pub next_episode_threshold_minutes: f64,
     /// Astra only: 90–100, from where an episode or movie counts as watched (the original's is 90).
     pub watched_percent: i64,
-    /// Poster cards (kept with the player preferences so the account sync handles both).
-    pub cards: CardStyle,
-    /// Interface language (`selected_app_language` of the original: pt-BR, en or ar). None follows
-    /// the computer. Kept here so the account sync carries it with the other preferences.
-    pub app_language: Option<String>,
-}
 
-/// Interface languages Astra has (codes of the original's `AppLanguage`).
-pub const APP_LANGUAGES: &[&str] = &[
-    "device", "ar", "bn", "bg", "hr", "cs", "nl", "en", "fr", "de", "el", "he", "hu", "id", "it", "pl", "pt-BR", "pt", "ro", "ru", "sk", "es", "ta", "tr",
-    "uk", "ur", "nb", "ja", "vi", "zh",
-];
+    // ---- Sources / automatic playback (PlayerSettingsUiState of the original) ----
+    /// `streamReuseLastLinkEnabled`: replay the cached stream link (default false).
+    pub reuse_last_link_enabled: bool,
+    /// `streamReuseLastLinkCacheHours`, one of 1,2,3,6,12,24,48,72,168.
+    pub reuse_last_link_cache_hours: i64,
+    /// `streamAutoPlayFallbackOnFailure`: try the next candidate if a source fails to start.
+    pub auto_play_fallback_on_failure: bool,
+    pub auto_play_fallback_max_sources: i64,
+    pub auto_play_fallback_startup_timeout_seconds: i64,
+    /// `streamAutoPlayMode`: `manual`, `firstStream` or `regexMatch`.
+    pub auto_play_mode: String,
+    /// `streamAutoPlaySource`: `allSources`, `installedAddonsOnly` or `enabledPluginsOnly`.
+    pub auto_play_source: String,
+    pub auto_play_selected_addons: Vec<String>,
+    pub auto_play_selected_plugins: Vec<String>,
+    pub auto_play_regex: String,
+    /// `streamAutoPlayTimeoutSeconds`, snapped to `STREAM_AUTO_PLAY_TIMEOUT_VALUES`.
+    pub auto_play_timeout_seconds: i64,
+
+    // ---- Next episode, chapters, hold-to-speed, content warnings ----
+    pub auto_play_next_episode_enabled: bool,
+    pub auto_play_next_episode_fallback_enabled: bool,
+    pub auto_play_prefer_binge_group: bool,
+    pub auto_play_reuse_binge_group: bool,
+    pub preload_next_episode_sources: bool,
+    pub chapter_title_enabled: bool,
+    pub hold_to_speed_enabled: bool,
+    /// Clamped to 1.0–4.0 (the original's `holdToSpeedValue`, default 2).
+    pub hold_to_speed_value: f64,
+    pub show_parental_guide: bool,
+
+    // ---- Audio (SubtitleAudioModels / PlayerSettingsRepository) ----
+    pub remember_audio_delay_per_device: bool,
+    pub persist_audio_amplification: bool,
+    /// 0–10 dB.
+    pub audio_amplification_db: i64,
+    pub downmix_enabled: bool,
+    /// One of `2.0`, `2.1`, `3.0`, `3.1`, `4.0`, `4.1`, `5.0`, `5.1`, `7.0`, `7.1`.
+    pub audio_output_channels: String,
+    pub maintain_original_audio_on_downmix: bool,
+    /// -10–30 dB, used by the downmix center filter.
+    pub center_mix_level_db: i64,
+    /// Bitstream AC3/E-AC3/DTS/DTS-HD/TrueHD to an AV receiver instead of decoding to PCM.
+    #[serde(default)]
+    pub audio_passthrough: bool,
+    /// Encoding for subtitle files without a BOM (`mpv sub-codepage`), e.g. `cp1256` for Arabic SRT.
+    #[serde(default)]
+    pub subtitle_codepage: String,
+
+    // ---- Buffer / disk cache (PlaybackBufferSettings / VodCacheSizing) ----
+    pub buffer_enabled: bool,
+    pub min_buffer_ms: i64,
+    pub max_buffer_ms: i64,
+    pub buffer_for_playback_ms: i64,
+    pub buffer_for_playback_after_rebuffer_ms: i64,
+    pub back_buffer_duration_ms: i64,
+    /// Cache ahead (`demuxer-max-bytes`, MB) and kept behind (`demuxer-max-back-bytes`, MB).
+    pub target_buffer_size_mb: i64,
+    pub back_buffer_size_mb: i64,
+    pub vod_cache_enabled: bool,
+    /// `auto` or `manual`.
+    pub vod_cache_size_mode: String,
+    /// 100–65536 MB (the original's default is 500 MB).
+    pub vod_cache_size_mb: i64,
+    pub cards: CardStyle,
+    pub app_language: Option<String>,
+    /// Tracking page: source that feeds the Library (`nuvio`, `trakt`, `simkl`, `mdblist`).
+    #[serde(default)]
+    pub library_source: String,
+    /// Tracking page: source that powers resume / Continue Watching.
+    #[serde(default)]
+    pub progress_source: String,
+}
 
 impl Default for PlayerSettings {
     /// `PlayerSettingsUiState()` defaults.
@@ -182,6 +256,8 @@ impl Default for PlayerSettings {
             subtitle: SubtitleSettings::default(),
             picture: PictureSettings::default(),
             skip_segments_enabled: true,
+            anime_skip_enabled: false,
+            intro_submit_enabled: false,
             auto_skip_segments: Vec::new(),
             next_episode_threshold_mode: "PERCENTAGE".into(),
             next_episode_threshold_percent: 99.0,
@@ -189,7 +265,277 @@ impl Default for PlayerSettings {
             watched_percent: crate::library::COMPLETION_PERCENT,
             cards: CardStyle::default(),
             app_language: None,
+
+            reuse_last_link_enabled: false,
+            reuse_last_link_cache_hours: 24,
+            auto_play_fallback_on_failure: false,
+            auto_play_fallback_max_sources: 3,
+            auto_play_fallback_startup_timeout_seconds: 15,
+            auto_play_mode: "manual".into(),
+            auto_play_source: "allSources".into(),
+            auto_play_selected_addons: Vec::new(),
+            auto_play_selected_plugins: Vec::new(),
+            auto_play_regex: String::new(),
+            auto_play_timeout_seconds: 3,
+
+            auto_play_next_episode_enabled: false,
+            auto_play_next_episode_fallback_enabled: true,
+            auto_play_prefer_binge_group: true,
+            auto_play_reuse_binge_group: false,
+            preload_next_episode_sources: false,
+            chapter_title_enabled: true,
+            hold_to_speed_enabled: true,
+            hold_to_speed_value: 2.0,
+            show_parental_guide: true,
+
+            remember_audio_delay_per_device: true,
+            persist_audio_amplification: false,
+            audio_amplification_db: 0,
+            downmix_enabled: false,
+            audio_output_channels: "2.0".into(),
+            maintain_original_audio_on_downmix: true,
+            center_mix_level_db: 0,
+            audio_passthrough: false,
+            subtitle_codepage: String::new(),
+
+            buffer_enabled: false,
+            min_buffer_ms: 15_000,
+            max_buffer_ms: 45_000,
+            buffer_for_playback_ms: 5_000,
+            buffer_for_playback_after_rebuffer_ms: 3_000,
+            back_buffer_duration_ms: 10_000,
+            target_buffer_size_mb: 150,
+            back_buffer_size_mb: 50,
+            vod_cache_enabled: false,
+            vod_cache_size_mode: "auto".into(),
+            vod_cache_size_mb: 500,
+
+            library_source: "nuvio".into(),
+            progress_source: "nuvio".into(),
         }
+    }
+}
+
+/// `ContinueWatchingPreferencesUiState` of the original (`features/watchprogress`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ContinueWatchingSettings {
+    pub visible: bool,
+    /// `card`, `wide` or `poster`.
+    pub style: String,
+    pub up_next_from_furthest_episode: bool,
+    pub use_episode_thumbnails: bool,
+    pub show_unaired_next_up: bool,
+    pub blur_next_up: bool,
+    pub show_resume_prompt_on_launch: bool,
+    /// `default`, `streaming` or `splitUpcoming`.
+    pub sort_mode: String,
+    /// `stream`, `details` or `detailsForUpcoming`.
+    pub click_action: String,
+}
+
+impl Default for ContinueWatchingSettings {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            style: "wide".into(),
+            up_next_from_furthest_episode: true,
+            use_episode_thumbnails: true,
+            show_unaired_next_up: true,
+            blur_next_up: false,
+            show_resume_prompt_on_launch: false,
+            sort_mode: "default".into(),
+            click_action: "stream".into(),
+        }
+    }
+}
+
+impl ContinueWatchingSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !["card", "wide", "poster"].contains(&self.style.as_str()) {
+            self.style = "card".into();
+        }
+        if !["default", "streaming", "splitUpcoming"].contains(&self.sort_mode.as_str()) {
+            self.sort_mode = "default".into();
+        }
+        if !["stream", "details", "detailsForUpcoming"].contains(&self.click_action.as_str()) {
+            self.click_action = "stream".into();
+        }
+        self
+    }
+}
+
+/// One section of the details screen (`MetaScreenSectionItem` in the original). All sections are
+/// enabled by default, in the order declared by `MetaScreenSettingsRepository.definitions`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MetaSectionSetting {
+    pub key: String,
+    pub enabled: bool,
+    pub order: i32,
+}
+
+/// `MetaScreenSettingsUiState` of the original (`features/details`). Sections Astra does not
+/// render yet (comments, collection, trailers as a section) are still stored for account parity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct MetaScreenSettings {
+    pub sections: Vec<MetaSectionSetting>,
+    /// `normal`, `cinematic` or `dominant_color` (the original's default).
+    pub background_mode: String,
+    pub hero_trailer_playback: bool,
+    pub tab_layout: bool,
+    /// `horizontal` or `list`.
+    pub episode_card_style: String,
+    pub blur_unwatched_episodes: bool,
+    /// Original `TraktCommentsSettings.enabled` (default true, independent of the section toggle).
+    #[serde(default)]
+    pub trakt_comments_enabled: bool,
+    pub poster_transition_enabled: bool,
+    pub show_overall_ratings: bool,
+    /// `SHOW_ALL`, `HIDE_WATCHED` or `HIDE_ALL`.
+    pub episode_ratings_visibility: String,
+}
+
+impl Default for MetaScreenSettings {
+    fn default() -> Self {
+        let keys = [
+            "actions", "overview", "episodes", "cast", "details", "production", "trailers",
+            "comments", "collection", "moreLikeThis",
+        ];
+        Self {
+            sections: keys
+                .iter()
+                .enumerate()
+                .map(|(order, key)| MetaSectionSetting { key: (*key).into(), enabled: true, order: order as i32 })
+                .collect(),
+            background_mode: "dominant_color".into(),
+            hero_trailer_playback: false,
+            tab_layout: false,
+            episode_card_style: "horizontal".into(),
+            blur_unwatched_episodes: false,
+            trakt_comments_enabled: true,
+            poster_transition_enabled: false,
+            show_overall_ratings: true,
+            episode_ratings_visibility: "SHOW_ALL".into(),
+        }
+    }
+}
+
+impl MetaScreenSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !["normal", "cinematic", "dominant_color"].contains(&self.background_mode.as_str()) {
+            self.background_mode = "dominant_color".into();
+        }
+        if !["horizontal", "list"].contains(&self.episode_card_style.as_str()) {
+            self.episode_card_style = "horizontal".into();
+        }
+        if !["SHOW_ALL", "HIDE_WATCHED", "HIDE_ALL"].contains(&self.episode_ratings_visibility.as_str()) {
+            self.episode_ratings_visibility = "SHOW_ALL".into();
+        }
+        if self.sections.is_empty() {
+            self.sections = Self::default().sections;
+        }
+        self
+    }
+
+    /// Whether a section is enabled, by its key. Unknown keys are enabled (new original sections).
+    pub fn section_enabled(&self, key: &str) -> bool {
+        self.sections.iter().find(|s| s.key == key).map_or(true, |s| s.enabled)
+    }
+}
+
+/// Interface languages Astra has (`AppLanguage` of the original).
+pub const APP_LANGUAGES: &[&str] = &[
+    "pt-BR", "pt", "en", "ar", "bn", "bg", "hr", "cs", "nl", "fr", "de", "el", "he", "hu",
+    "id", "it", "pl", "ro", "ru", "sk", "es", "ta", "tr", "uk", "ur", "nb", "ja", "vi", "zh",
+];
+pub const CARD_WIDTHS: &[i64] = &[104, 112, 120, 126, 134, 140];
+pub const CARD_RADII: &[i64] = &[0, 4, 8, 12, 16];
+
+/// `PosterCardStyleRepository` preferences, kept with the player settings for sync.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CardStyle {
+    pub width: i64,
+    pub radius: i64,
+    pub landscape: bool,
+    pub hide_labels: bool,
+    /// Hover preview (original `PosterCardStyleRepository`): 500–5000 ms, 260 ms enter.
+    pub hover_preview_enabled: bool,
+    pub hover_preview_delay_ms: i64,
+    pub hover_preview_trailer_enabled: bool,
+    pub hover_preview_trailer_sound: bool,
+    pub hover_preview_trailer_start: i64,
+    /// Custom poster source (`CustomPosterUrlRepository`) and the screens it applies to.
+    pub custom_poster_url_pattern: String,
+    pub custom_poster_screens: Vec<String>,
+}
+impl Default for CardStyle {
+    fn default() -> Self {
+        Self {
+            width: 126, radius: 12, landscape: false, hide_labels: false,
+            hover_preview_enabled: true,
+            hover_preview_delay_ms: 2_000,
+            hover_preview_trailer_enabled: false,
+            hover_preview_trailer_sound: false,
+            hover_preview_trailer_start: 0,
+            custom_poster_url_pattern: String::new(),
+            custom_poster_screens: CUSTOM_POSTER_SCREENS.iter().map(|screen| (*screen).to_string()).collect(),
+        }
+    }
+}
+impl CardStyle {
+    fn sanitized(mut self) -> Self {
+        let nearest = |v: i64, options: &[i64]| *options.iter().min_by_key(|o| (*o - v).abs()).expect("options");
+        self.width = nearest(self.width, CARD_WIDTHS);
+        self.radius = nearest(self.radius, CARD_RADII);
+        self.hover_preview_delay_ms = self.hover_preview_delay_ms.clamp(500, 5_000);
+        self.hover_preview_trailer_start = self.hover_preview_trailer_start.clamp(0, 5);
+        self.custom_poster_screens.retain(|screen| CUSTOM_POSTER_SCREENS.contains(&screen.as_str()));
+        self
+    }
+}
+
+/// TorBox switch (`enabled`: "Resolver links reproduzíveis").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DebridSettings { pub enabled: bool }
+impl Default for DebridSettings { fn default() -> Self { Self { enabled: true } } }
+
+/// Streams page settings (the original's StreamBadgeSettingsUiState). `show_size_badges = None`
+/// means "use the value imported from the original app".
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct StreamsSettings {
+    pub show_size_badges: Option<bool>,
+    pub show_addon_logo: bool,
+    pub show_in_player: bool,
+    pub player_badge_source: String,
+    /// `bottom` or `top`.
+    pub badge_placement: String,
+    /// `normal` or `cinematic`.
+    pub background_mode: String,
+    /// User-added Fusion badge URLs (the original keeps at most three imports).
+    pub badge_urls: Vec<String>,
+}
+
+impl Default for StreamsSettings {
+    fn default() -> Self {
+        Self {
+            show_size_badges: None, show_addon_logo: false, show_in_player: false,
+            player_badge_source: String::new(), badge_placement: "bottom".into(),
+            background_mode: "normal".into(), badge_urls: Vec::new(),
+        }
+    }
+}
+
+impl StreamsSettings {
+    pub fn sanitized(mut self) -> Self {
+        if !matches!(self.badge_placement.as_str(), "bottom" | "top") { self.badge_placement = "bottom".into(); }
+        if !matches!(self.background_mode.as_str(), "normal" | "cinematic") { self.background_mode = "normal".into(); }
+        self.badge_urls.truncate(3);
+        self
     }
 }
 
@@ -199,365 +545,38 @@ pub struct ProfileSettings {
     pub player: PlayerSettings,
     pub home: HomeCatalogSettings,
     pub p2p: P2pSettings,
+    #[serde(default)]
+    pub continue_watching: ContinueWatchingSettings,
+    #[serde(default)]
+    pub meta_screen: MetaScreenSettings,
+    /// Discord Rich Presence (the original's `DiscordRichPresenceRepository`), off by default.
+    #[serde(default)]
+    pub discord_rpc_enabled: bool,
+    #[serde(default)]
     pub debrid: DebridSettings,
+    #[serde(default)]
+    pub streams: StreamsSettings,
+    /// Search addons left out on this computer (`Pesquisar em`).
+    #[serde(default)]
     pub search: SearchSettings,
-    pub sources: SourceSettings,
-    pub trailer: TrailerSettings,
-    pub playback: PlaybackExtras,
-    pub screens: ScreenSettings,
-    pub tmdb: TmdbSettings,
-    pub simkl: SimklSettings,
-    pub mdblist: MdbListSettings,
 }
 
-/// Screen preferences of the original (Astra keeps them on this computer): the details page,
-/// Continue watching, poster hover previews and a custom poster address.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct ScreenSettings {
-    // Details page
-    pub details_show_cast: bool,
-    pub details_show_info: bool,
-    /// Hides the picture and synopsis of episodes not watched yet (spoilers).
-    pub details_blur_unwatched: bool,
-    /// `list` or `grid`.
-    pub details_episode_style: String,
-    /// `normal`, `cinematic` or `none`.
-    pub details_background: String,
-    // Continue watching (`ContinueWatchingPreferencesUiState`)
-    pub cw_visible: bool,
-    /// `card`, `wide` or `poster`.
-    pub cw_style: String,
-    pub cw_episode_thumbnails: bool,
-    pub cw_show_unaired: bool,
-    pub cw_blur_next_up: bool,
-    pub cw_resume_prompt: bool,
-    /// `default`, `streaming` or `split`.
-    pub cw_sort: String,
-    /// `stream`, `details` or `detailsForUpcoming`.
-    pub cw_click: String,
-    // Posters
-    pub hover_preview: bool,
-    pub hover_delay_ms: i64,
-    /// `custom_poster_url_pattern` of the original (e.g. an RPDB address with `{imdb_id}`).
-    pub poster_pattern: String,
-}
-
-impl Default for ScreenSettings {
-    fn default() -> Self {
-        Self {
-            details_show_cast: true,
-            details_show_info: true,
-            details_blur_unwatched: false,
-            details_episode_style: "list".into(),
-            details_background: "normal".into(),
-            cw_visible: true,
-            cw_style: "card".into(),
-            cw_episode_thumbnails: true,
-            cw_show_unaired: true,
-            cw_blur_next_up: false,
-            cw_resume_prompt: true,
-            cw_sort: "default".into(),
-            cw_click: "stream".into(),
-            hover_preview: true,
-            hover_delay_ms: 2000,
-            poster_pattern: String::new(),
-        }
-    }
-}
-
-impl ScreenSettings {
-    pub fn sanitized(mut self) -> Self {
-        let d = Self::default();
-        let pick = |v: &mut String, allowed: &[&str], default: &str| {
-            if !allowed.contains(&v.as_str()) {
-                *v = default.to_string();
-            }
-        };
-        pick(&mut self.details_episode_style, &["list", "grid"], &d.details_episode_style);
-        pick(&mut self.details_background, &["normal", "cinematic", "none"], &d.details_background);
-        pick(&mut self.cw_style, &["card", "wide", "poster"], &d.cw_style);
-        pick(&mut self.cw_sort, &["default", "streaming", "split"], &d.cw_sort);
-        pick(&mut self.cw_click, &["stream", "details", "detailsForUpcoming"], &d.cw_click);
-        self.hover_delay_ms = (self.hover_delay_ms / 500 * 500).clamp(500, 5000);
-        self.poster_pattern = self.poster_pattern.trim().chars().take(600).collect();
-        self
-    }
-}
-
-/// Buffer sizes offered (MiB).
-pub const CACHE_SIZES_MB: &[i64] = &[50, 100, 150, 300, 500, 1000, 2000];
-pub const BACK_CACHE_SIZES_MB: &[i64] = &[25, 50, 100, 200, 500];
-pub const HOLD_SPEEDS: &[f64] = &[1.5, 2.0, 2.5, 3.0];
-
-/// Player extras of the original (Astra keeps them on this computer): hold to speed up, content
-/// warnings, audio amplification and downmix, buffer and disk cache.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct PlaybackExtras {
-    pub hold_to_speed_enabled: bool,
-    pub hold_to_speed_value: f64,
-    pub show_parental_guide: bool,
-    /// 0–10 dB.
-    pub audio_gain_db: i64,
-    pub downmix: bool,
-    pub cache_mb: i64,
-    pub back_cache_mb: i64,
-    pub disk_cache: bool,
-}
-
-impl Default for PlaybackExtras {
-    /// `PlayerSettingsUiState()` defaults of the original; the buffer is mpv's size used so far.
-    fn default() -> Self {
-        Self {
-            hold_to_speed_enabled: true,
-            hold_to_speed_value: 2.0,
-            show_parental_guide: true,
-            audio_gain_db: 0,
-            downmix: false,
-            cache_mb: 150,
-            back_cache_mb: 50,
-            disk_cache: false,
-        }
-    }
-}
-
-impl PlaybackExtras {
-    pub fn sanitized(mut self) -> Self {
-        let d = Self::default();
-        if !HOLD_SPEEDS.iter().any(|v| (v - self.hold_to_speed_value).abs() < 0.01) {
-            self.hold_to_speed_value = d.hold_to_speed_value;
-        }
-        self.audio_gain_db = self.audio_gain_db.clamp(0, 10);
-        if !CACHE_SIZES_MB.contains(&self.cache_mb) {
-            self.cache_mb = d.cache_mb;
-        }
-        if !BACK_CACHE_SIZES_MB.contains(&self.back_cache_mb) {
-            self.back_cache_mb = d.back_cache_mb;
-        }
-        self
-    }
-}
-
-/// Languages "Assistir trailer" can look for (`original` = the addon's trailer).
-pub const TRAILER_LANGUAGES: &[&str] = &["original", "pt-BR", "pt-PT", "en", "es", "es-419", "fr", "de", "it", "ja"];
-
-/// "Idioma dos trailers" (Astra only, kept on this computer).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TrailerSettings {
-    pub language: String,
-}
-
-impl Default for TrailerSettings {
-    fn default() -> Self {
-        Self { language: "original".into() }
-    }
-}
-
-/// Settings → TMDB (`TmdbSettings` of the original). The key itself is not here: it is kept
-/// encrypted on this computer (`tmdb.rs` of the app). `language` empty follows the app language.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct TmdbSettings {
-    pub enabled: bool,
-    pub language: String,
-    pub use_artwork: bool,
-    pub use_basic_info: bool,
-    pub use_details: bool,
-    pub use_credits: bool,
-    pub use_productions: bool,
-    pub use_networks: bool,
-    pub use_episodes: bool,
-    pub use_season_posters: bool,
-    pub use_more_like_this: bool,
-    pub use_collections: bool,
-    pub use_trailers: bool,
-}
-
-impl Default for TmdbSettings {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            language: String::new(),
-            use_artwork: true,
-            use_basic_info: true,
-            use_details: true,
-            use_credits: true,
-            use_productions: true,
-            use_networks: true,
-            use_episodes: true,
-            use_season_posters: true,
-            use_more_like_this: true,
-            use_collections: true,
-            use_trailers: true,
-        }
-    }
-}
-
-impl TmdbSettings {
-    pub fn sanitized(mut self) -> Self {
-        let lang: String = self.language.trim().replace('_', "-").chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(12).collect();
-        self.language = lang;
-        self
-    }
-}
-
-/// Settings → Simkl (this computer only; the account's token is kept apart, encrypted).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct SimklSettings {
-    /// Tells Simkl what is playing (start, pause, stop); 80 % or more counts as watched there.
-    pub scrobble: bool,
-    /// Sends "Marcar como assistido" (and unmarking) to the Simkl history.
-    pub sync_history: bool,
-    /// Brings what was watched on Simkl into this profile when the app opens.
-    pub import_watched: bool,
-}
-
-impl Default for SimklSettings {
-    fn default() -> Self {
-        Self { scrobble: true, sync_history: true, import_watched: false }
-    }
-}
-
-/// Settings → MDBList (`MdbListSettings` of the original): which ratings the details page shows.
-/// The API key is kept apart, encrypted.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct MdbListSettings {
-    pub enabled: bool,
-    pub use_imdb: bool,
-    pub use_tmdb: bool,
-    pub use_tomatoes: bool,
-    pub use_metacritic: bool,
-    pub use_trakt: bool,
-    pub use_letterboxd: bool,
-    pub use_audience: bool,
-    pub use_mal: bool,
-}
-
-impl Default for MdbListSettings {
-    fn default() -> Self {
-        Self { enabled: true, use_imdb: true, use_tmdb: true, use_tomatoes: true, use_metacritic: true, use_trakt: true, use_letterboxd: true, use_audience: true, use_mal: true }
-    }
-}
-
-/// `StreamAutoPlayMode` names of the original.
-pub const AUTO_PLAY_MODES: &[&str] = &["MANUAL", "FIRST_STREAM", "REGEX_MATCH"];
-/// `STREAM_AUTO_PLAY_TIMEOUT_VALUES` without "unlimited" (0 = wait for every addon).
-pub const AUTO_PLAY_TIMEOUTS: &[i64] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30];
-/// `REUSE_LAST_LINK_CACHE_HOURS` choices.
-pub const REUSE_LINK_HOURS: &[i64] = &[1, 2, 3, 6, 12, 24, 48, 72, 168];
-
-/// Settings → Fontes (Astra keeps them on this computer): the original's automatic source
-/// selection (`stream_auto_play_*`), fallback to the next source and reusing the last link.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct SourceSettings {
-    /// `MANUAL`, `FIRST_STREAM` or `REGEX_MATCH`.
-    pub auto_play_mode: String,
-    pub auto_play_regex: String,
-    /// Addon names allowed for the automatic choice; empty = all.
-    pub auto_play_selected_addons: Vec<String>,
-    /// Seconds to wait for the addons before choosing among those that answered (0 = all).
-    pub auto_play_timeout_seconds: i64,
-    /// After a source fails to start, try the next eligible ones.
-    pub fallback_on_failure: bool,
-    pub fallback_max_sources: i64,
-    pub fallback_startup_timeout_seconds: i64,
-    /// Play the last link of a movie or episode again while it is fresh.
-    pub reuse_last_link: bool,
-    pub reuse_last_link_hours: i64,
-    /// Quality, HDR, codec, audio and size badges on the source cards.
-    pub show_badges: bool,
-}
-
-impl Default for SourceSettings {
-    /// `PlayerSettingsUiState()` defaults of the original.
-    fn default() -> Self {
-        Self {
-            auto_play_mode: "MANUAL".into(),
-            auto_play_regex: String::new(),
-            auto_play_selected_addons: Vec::new(),
-            auto_play_timeout_seconds: 3,
-            fallback_on_failure: false,
-            fallback_max_sources: 3,
-            fallback_startup_timeout_seconds: 15,
-            reuse_last_link: false,
-            reuse_last_link_hours: 24,
-            show_badges: true,
-        }
-    }
-}
-
-impl SourceSettings {
-    pub fn sanitized(mut self) -> Self {
-        let d = Self::default();
-        if !AUTO_PLAY_MODES.contains(&self.auto_play_mode.as_str()) {
-            self.auto_play_mode = d.auto_play_mode;
-        }
-        if !AUTO_PLAY_TIMEOUTS.contains(&self.auto_play_timeout_seconds) {
-            self.auto_play_timeout_seconds = d.auto_play_timeout_seconds;
-        }
-        self.fallback_max_sources = self.fallback_max_sources.clamp(1, 10);
-        self.fallback_startup_timeout_seconds = self.fallback_startup_timeout_seconds.clamp(5, 45);
-        if !REUSE_LINK_HOURS.contains(&self.reuse_last_link_hours) {
-            self.reuse_last_link_hours = d.reuse_last_link_hours;
-        }
-        self.auto_play_regex = self.auto_play_regex.chars().take(500).collect();
-        self
-    }
-}
-
-/// Search (Astra only, kept on this computer): addons left out of the search, by
-/// `services::search::addon_key`. Empty: every addon with a search catalog is asked.
+/// Addons left out of the search (`services::search::addon_key`), this computer only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SearchSettings {
     pub disabled_addons: Vec<String>,
 }
 
-/// TorBox (the key itself is kept apart, encrypted). `enabled`: "Resolver links reproduzíveis".
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct DebridSettings {
-    pub enabled: bool,
-}
-
-impl Default for DebridSettings {
-    fn default() -> Self {
-        Self { enabled: true }
-    }
-}
-
-/// `PosterCardStyleRepository`: width (dp of the original), corners, landscape posters, labels.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct CardStyle {
-    pub width: i64,
-    pub radius: i64,
-    pub landscape: bool,
-    pub hide_labels: bool,
-}
-
-pub const CARD_WIDTHS: &[i64] = &[104, 112, 120, 126, 134, 140];
-pub const CARD_RADII: &[i64] = &[0, 4, 8, 12, 16];
-
-impl Default for CardStyle {
-    fn default() -> Self {
-        Self { width: 126, radius: 12, landscape: false, hide_labels: false }
-    }
-}
-
-impl CardStyle {
-    fn sanitized(mut self) -> Self {
-        let nearest = |v: i64, options: &[i64]| *options.iter().min_by_key(|o| (*o - v).abs()).expect("options");
-        self.width = nearest(self.width, CARD_WIDTHS);
-        self.radius = nearest(self.radius, CARD_RADII);
-        self
-    }
-}
+pub use nuvio_core::auto_play::{STREAM_AUTO_PLAY_TIMEOUT_VALUES, snap_auto_play_timeout};
+pub const REUSE_LINK_CACHE_HOURS: &[i64] = &[1, 2, 3, 6, 12, 24, 48, 72, 168];
+pub const AUDIO_OUTPUT_CHANNELS: &[&str] = &["2.0", "2.1", "3.0", "3.1", "4.0", "4.1", "5.0", "5.1", "7.0", "7.1"];
+/// Values accepted for mpv's `sub-codepage` (legacy SRT encodings). Empty means mpv's default.
+pub const SUBTITLE_CODEPAGES: &[&str] = &[
+    "", "auto", "UTF-8", "cp1250", "cp1251", "cp1252", "cp1253", "cp1254", "cp1255", "cp1256", "cp1257", "cp1258", "iso-8859-1", "iso-8859-6", "gbk", "big5", "shift_jis", "euc-kr",
+];
+pub const AUTO_PLAY_MODES: &[&str] = &["manual", "firstStream", "regexMatch"];
+pub const AUTO_PLAY_SOURCES: &[&str] = &["allSources", "installedAddonsOnly", "enabledPluginsOnly"];
 
 pub const MOTION_SMOOTHING: &[&str] = &["off", "steady", "fluid"];
 pub const VIDEO_ENHANCEMENT: &[&str] = &["off", "movies", "animeFast", "animeQuality"];
@@ -687,6 +706,49 @@ impl PlayerSettings {
         self.watched_percent = self.watched_percent.clamp(90, 100);
         self.cards = self.cards.sanitized();
         self.app_language = self.app_language.and_then(|code| APP_LANGUAGES.iter().find(|l| l.eq_ignore_ascii_case(&code)).map(|l| l.to_string()));
+
+        if !REUSE_LINK_CACHE_HOURS.contains(&self.reuse_last_link_cache_hours) {
+            self.reuse_last_link_cache_hours = d.reuse_last_link_cache_hours;
+        }
+        self.auto_play_fallback_max_sources = self.auto_play_fallback_max_sources.clamp(1, 10);
+        self.auto_play_fallback_startup_timeout_seconds = self.auto_play_fallback_startup_timeout_seconds.clamp(5, 45);
+        if !AUTO_PLAY_MODES.contains(&self.auto_play_mode.as_str()) {
+            self.auto_play_mode = d.auto_play_mode;
+        }
+        if !AUTO_PLAY_SOURCES.contains(&self.auto_play_source.as_str()) {
+            self.auto_play_source = d.auto_play_source;
+        }
+        self.auto_play_timeout_seconds = snap_auto_play_timeout(self.auto_play_timeout_seconds);
+        self.auto_play_regex = self.auto_play_regex.trim().to_string();
+        self.hold_to_speed_value = self.hold_to_speed_value.clamp(1.0, 4.0);
+        self.audio_amplification_db = self.audio_amplification_db.clamp(0, 10);
+        if !AUDIO_OUTPUT_CHANNELS.contains(&self.audio_output_channels.as_str()) {
+            self.audio_output_channels = d.audio_output_channels;
+        }
+        self.center_mix_level_db = self.center_mix_level_db.clamp(-10, 30);
+        self.subtitle_codepage = SUBTITLE_CODEPAGES
+            .iter()
+            .find(|code| code.eq_ignore_ascii_case(self.subtitle_codepage.trim()))
+            .copied()
+            .unwrap_or_default()
+            .to_string();
+        // Buffer/caches: ms values, as in the original's sliders.
+        self.min_buffer_ms = self.min_buffer_ms.clamp(5_000, 120_000);
+        self.max_buffer_ms = self.max_buffer_ms.clamp(5_000, 1_200_000);
+        self.buffer_for_playback_ms = self.buffer_for_playback_ms.clamp(1_000, 60_000);
+        self.buffer_for_playback_after_rebuffer_ms = self.buffer_for_playback_after_rebuffer_ms.clamp(1_000, 120_000);
+        self.back_buffer_duration_ms = self.back_buffer_duration_ms.clamp(0, 120_000);
+        self.target_buffer_size_mb = self.target_buffer_size_mb.clamp(50, 65_536);
+        self.back_buffer_size_mb = self.back_buffer_size_mb.clamp(8, 2_048);
+        if !matches!(self.vod_cache_size_mode.as_str(), "auto" | "manual") {
+            self.vod_cache_size_mode = d.vod_cache_size_mode;
+        }
+        self.vod_cache_size_mb = self.vod_cache_size_mb.clamp(100, 65_536);
+        for source in [&mut self.library_source, &mut self.progress_source] {
+            if !matches!(source.as_str(), "nuvio" | "trakt" | "simkl" | "mdblist") {
+                *source = "nuvio".into();
+            }
+        }
         self
     }
 }
@@ -695,60 +757,16 @@ impl ProfileSettings {
     pub fn sanitized(mut self) -> Self {
         self.player = self.player.sanitized();
         self.p2p = self.p2p.sanitized();
-        self.sources = self.sources.sanitized();
-        self.playback = self.playback.sanitized();
-        self.screens = self.screens.sanitized();
-        self.tmdb = self.tmdb.sanitized();
-        if !TRAILER_LANGUAGES.contains(&self.trailer.language.as_str()) {
-            self.trailer = TrailerSettings::default();
-        }
         let mut seen = std::collections::HashSet::new();
         self.home.items.retain(|i| !i.key.trim().is_empty() && seen.insert(i.key.clone()));
+        self.continue_watching = self.continue_watching.sanitized();
+        self.meta_screen = self.meta_screen.sanitized();
+        self.streams = self.streams.sanitized();
         self
     }
 }
 
 impl LegacyStore {
-    /// Player extras of the original (`nuvio_player_settings`).
-    pub fn playback_extras(&self, profile_index: i64) -> Result<PlaybackExtras, StoreError> {
-        let store = self.read_store("nuvio_player_settings")?;
-        let get = |name: &str| store.get(&format!("{name}_{profile_index}")).map(|v| v.trim().to_string());
-        let boolean = |name: &str| get(name).and_then(|v| v.parse::<bool>().ok());
-        let number = |name: &str| get(name).and_then(|v| v.parse::<f64>().ok());
-        let d = PlaybackExtras::default();
-        Ok(PlaybackExtras {
-            hold_to_speed_enabled: boolean("hold_to_speed_enabled").unwrap_or(d.hold_to_speed_enabled),
-            hold_to_speed_value: number("hold_to_speed_value").unwrap_or(d.hold_to_speed_value),
-            show_parental_guide: boolean("show_parental_guide").unwrap_or(d.show_parental_guide),
-            audio_gain_db: number("audio_amplification_db").map(|v| v as i64).unwrap_or(d.audio_gain_db),
-            downmix: boolean("downmix_enabled").unwrap_or(d.downmix),
-            ..d
-        }
-        .sanitized())
-    }
-
-    /// Settings → Fontes of the original (`stream_*` keys of `nuvio_player_settings`).
-    pub fn source_settings(&self, profile_index: i64) -> Result<SourceSettings, StoreError> {
-        let store = self.read_store("nuvio_player_settings")?;
-        let get = |name: &str| store.get(&format!("{name}_{profile_index}")).map(|v| v.trim().to_string());
-        let boolean = |name: &str| get(name).and_then(|v| v.parse::<bool>().ok());
-        let int = |name: &str| get(name).and_then(|v| v.parse::<i64>().ok());
-        let d = SourceSettings::default();
-        Ok(SourceSettings {
-            auto_play_mode: get("stream_auto_play_mode").unwrap_or(d.auto_play_mode),
-            auto_play_regex: get("stream_auto_play_regex").unwrap_or_default(),
-            auto_play_selected_addons: Vec::new(),
-            auto_play_timeout_seconds: int("stream_auto_play_timeout_seconds").unwrap_or(d.auto_play_timeout_seconds),
-            fallback_on_failure: boolean("stream_auto_play_fallback_on_failure").unwrap_or(d.fallback_on_failure),
-            fallback_max_sources: int("stream_auto_play_fallback_max_sources").unwrap_or(d.fallback_max_sources),
-            fallback_startup_timeout_seconds: int("stream_auto_play_fallback_startup_timeout_seconds").unwrap_or(d.fallback_startup_timeout_seconds),
-            reuse_last_link: boolean("stream_reuse_last_link_enabled").unwrap_or(d.reuse_last_link),
-            reuse_last_link_hours: int("stream_reuse_last_link_cache_hours").unwrap_or(d.reuse_last_link_hours),
-            show_badges: true,
-        }
-        .sanitized())
-    }
-
     /// Player settings of one profile as the original stores them (missing keys = defaults).
     pub fn player_settings(&self, profile_index: i64) -> Result<PlayerSettings, StoreError> {
         let store = self.read_store("nuvio_player_settings")?;
@@ -756,6 +774,14 @@ impl LegacyStore {
         let boolean = |name: &str| get(name).and_then(|v| v.parse::<bool>().ok());
         let int = |name: &str| get(name).and_then(|v| v.parse::<i64>().ok());
         let number = |name: &str| get(name).and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite());
+        let list = |name: &str| -> Vec<String> {
+            match get(name) {
+                Some(value) => serde_json::from_str::<Vec<String>>(&value).unwrap_or_else(|_| {
+                    value.split(',').map(|v| v.trim().to_string()).filter(|v| !v.is_empty()).collect()
+                }),
+                None => Vec::new(),
+            }
+        };
         let d = PlayerSettings::default();
         let ds = SubtitleSettings::default();
         let appearance: serde_json::Value = get("subtitle_appearance").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
@@ -791,9 +817,12 @@ impl LegacyStore {
                 blur: ds.blur,
                 align: ds.align,
                 override_ass: ds.override_ass,
+                auto_sync_enabled: ds.auto_sync_enabled,
             },
             picture: PictureSettings::default(),
             skip_segments_enabled: boolean("skip_intro_enabled").unwrap_or(d.skip_segments_enabled),
+            anime_skip_enabled: boolean("animeskip_enabled").unwrap_or(d.anime_skip_enabled),
+            intro_submit_enabled: boolean("intro_submit_enabled").unwrap_or(d.intro_submit_enabled),
             auto_skip_segments: AUTO_SKIP_SEGMENTS
                 .iter()
                 .filter(|kind| get("auto_skip_segment_types").is_some_and(|saved| saved.split(|c: char| !c.is_ascii_lowercase() && c != '-').any(|v| v == **kind)))
@@ -803,23 +832,62 @@ impl LegacyStore {
             next_episode_threshold_percent: number("next_episode_threshold_percent_v2").unwrap_or(d.next_episode_threshold_percent),
             next_episode_threshold_minutes: number("next_episode_threshold_minutes_before_end_v2").unwrap_or(d.next_episode_threshold_minutes),
             watched_percent: d.watched_percent,
-            cards: self.card_style(profile_index)?,
-            app_language: None,
+            cards: CardStyle {
+                width: int("cards_width_dp").unwrap_or(126),
+                radius: int("cards_corner_radius_dp").unwrap_or(12),
+                landscape: boolean("cards_landscape").unwrap_or(false),
+                hide_labels: boolean("cards_hide_labels").unwrap_or(false),
+                ..d.cards
+            },
+            app_language: get("selected_app_language"),
+
+            reuse_last_link_enabled: boolean("stream_reuse_last_link_enabled").unwrap_or(d.reuse_last_link_enabled),
+            reuse_last_link_cache_hours: int("stream_reuse_last_link_cache_hours").unwrap_or(d.reuse_last_link_cache_hours),
+            auto_play_fallback_on_failure: boolean("stream_auto_play_fallback_on_failure").unwrap_or(d.auto_play_fallback_on_failure),
+            auto_play_fallback_max_sources: int("stream_auto_play_fallback_max_sources").unwrap_or(d.auto_play_fallback_max_sources),
+            auto_play_fallback_startup_timeout_seconds: int("stream_auto_play_fallback_startup_timeout_seconds").unwrap_or(d.auto_play_fallback_startup_timeout_seconds),
+            auto_play_mode: get("stream_auto_play_mode").unwrap_or(d.auto_play_mode),
+            auto_play_source: get("stream_auto_play_source").unwrap_or(d.auto_play_source),
+            auto_play_selected_addons: list("stream_auto_play_selected_addons"),
+            auto_play_selected_plugins: list("stream_auto_play_selected_plugins"),
+            auto_play_regex: get("stream_auto_play_regex").unwrap_or_default(),
+            auto_play_timeout_seconds: int("stream_auto_play_timeout_seconds").unwrap_or(d.auto_play_timeout_seconds),
+
+            auto_play_next_episode_enabled: boolean("stream_auto_play_next_episode_enabled").unwrap_or(d.auto_play_next_episode_enabled),
+            auto_play_next_episode_fallback_enabled: boolean("stream_auto_play_next_episode_fallback_enabled").unwrap_or(d.auto_play_next_episode_fallback_enabled),
+            auto_play_prefer_binge_group: boolean("stream_auto_play_prefer_binge_group").unwrap_or(d.auto_play_prefer_binge_group),
+            auto_play_reuse_binge_group: boolean("stream_auto_play_reuse_binge_group").unwrap_or(d.auto_play_reuse_binge_group),
+            preload_next_episode_sources: boolean("preload_next_episode_sources").unwrap_or(d.preload_next_episode_sources),
+            chapter_title_enabled: boolean("chapter_title_enabled").unwrap_or(d.chapter_title_enabled),
+            hold_to_speed_enabled: boolean("hold_to_speed_enabled").unwrap_or(d.hold_to_speed_enabled),
+            hold_to_speed_value: number("hold_to_speed_value").unwrap_or(d.hold_to_speed_value),
+            show_parental_guide: boolean("show_parental_guide").unwrap_or(d.show_parental_guide),
+
+            remember_audio_delay_per_device: boolean("remember_audio_delay_per_device").unwrap_or(d.remember_audio_delay_per_device),
+            persist_audio_amplification: boolean("persist_audio_amplification").unwrap_or(d.persist_audio_amplification),
+            audio_amplification_db: int("audio_amplification_db").unwrap_or(d.audio_amplification_db),
+            downmix_enabled: boolean("downmix_enabled").unwrap_or(d.downmix_enabled),
+            audio_output_channels: get("audio_output_channels").unwrap_or(d.audio_output_channels),
+            maintain_original_audio_on_downmix: boolean("maintain_original_audio_on_downmix").unwrap_or(d.maintain_original_audio_on_downmix),
+            center_mix_level_db: int("center_mix_level_db").unwrap_or(d.center_mix_level_db),
+            audio_passthrough: boolean("audio_passthrough").unwrap_or(d.audio_passthrough),
+            subtitle_codepage: get("subtitle_codepage").unwrap_or(d.subtitle_codepage),
+
+            buffer_enabled: boolean("buffer_engine_enabled").unwrap_or(d.buffer_enabled),
+            min_buffer_ms: int("min_buffer_ms").unwrap_or(d.min_buffer_ms),
+            max_buffer_ms: int("max_buffer_ms").unwrap_or(d.max_buffer_ms),
+            buffer_for_playback_ms: int("buffer_for_playback_ms").unwrap_or(d.buffer_for_playback_ms),
+            buffer_for_playback_after_rebuffer_ms: int("buffer_for_playback_after_rebuffer_ms").unwrap_or(d.buffer_for_playback_after_rebuffer_ms),
+            back_buffer_duration_ms: int("back_buffer_duration_ms").unwrap_or(d.back_buffer_duration_ms),
+            target_buffer_size_mb: int("target_buffer_size_mb").unwrap_or(d.target_buffer_size_mb),
+            back_buffer_size_mb: int("back_buffer_size_mb").unwrap_or(d.back_buffer_size_mb),
+            vod_cache_enabled: boolean("vod_cache_enabled").unwrap_or(d.vod_cache_enabled),
+            vod_cache_size_mode: get("vod_cache_size_mode").unwrap_or(d.vod_cache_size_mode),
+            vod_cache_size_mb: int("vod_cache_size_mb").unwrap_or(d.vod_cache_size_mb),
+            library_source: get("library_source").unwrap_or(d.library_source),
+            progress_source: get("progress_source").unwrap_or(d.progress_source),
         }
         .sanitized())
-    }
-
-    /// `PosterCardStyleStorage`: store `nuvio_poster_card_style`, key `poster_card_style_<profile>`.
-    pub fn card_style(&self, profile_index: i64) -> Result<CardStyle, StoreError> {
-        let store = self.read_store("nuvio_poster_card_style")?;
-        let saved: serde_json::Value = store.get(&format!("poster_card_style_{profile_index}")).and_then(|v| serde_json::from_str(v).ok()).unwrap_or_default();
-        let d = CardStyle::default();
-        Ok(CardStyle {
-            width: saved["widthDp"].as_i64().unwrap_or(d.width),
-            radius: saved["cornerRadiusDp"].as_i64().unwrap_or(d.radius),
-            landscape: saved["catalogLandscapeModeEnabled"].as_bool().unwrap_or(d.landscape),
-            hide_labels: saved["hideLabelsEnabled"].as_bool().unwrap_or(d.hide_labels),
-        })
     }
 
     /// Everything NextGen ports for one profile, read from the original's stores.
@@ -827,17 +895,18 @@ impl LegacyStore {
         Ok(ProfileSettings {
             player: self.player_settings(profile_index)?,
             home: self.home_catalog_settings(profile_index)?.unwrap_or_default(),
-            debrid: DebridSettings::default(),
-            search: SearchSettings::default(),
-            sources: self.source_settings(profile_index)?,
-            trailer: TrailerSettings::default(),
-            playback: self.playback_extras(profile_index)?,
-            screens: ScreenSettings::default(),
-            tmdb: TmdbSettings::default(),
-            simkl: SimklSettings::default(),
-            mdblist: MdbListSettings::default(),
             // P2P starts off in Astra: the notice is accepted again here.
             p2p: P2pSettings::default(),
+            continue_watching: ContinueWatchingSettings::default(),
+            meta_screen: MetaScreenSettings::default(),
+            debrid: DebridSettings::default(),
+            streams: StreamsSettings::default(),
+            search: SearchSettings::default(),
+            discord_rpc_enabled: self.read_store("nuvio_discord_rich_presence")
+                .ok()
+                .and_then(|store| store.get(&format!("enabled_{profile_index}")).or_else(|| store.get("enabled")).cloned())
+                .and_then(|value| value.trim().parse::<bool>().ok())
+                .unwrap_or(false),
         }
         .sanitized())
     }
@@ -845,6 +914,78 @@ impl LegacyStore {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn continue_watching_defaults_match_the_original_and_are_sanitized() {
+        let cw = ContinueWatchingSettings::default();
+        assert_eq!((cw.visible, cw.up_next_from_furthest_episode, cw.use_episode_thumbnails, cw.show_unaired_next_up, cw.show_resume_prompt_on_launch), (true, true, true, true, false));
+        assert_eq!((cw.style.as_str(), cw.sort_mode.as_str(), cw.click_action.as_str()), ("wide", "default", "stream"));
+        assert!(!cw.blur_next_up);
+        let bad = ContinueWatchingSettings { style: "x".into(), sort_mode: "y".into(), click_action: "z".into(), ..Default::default() }.sanitized();
+        assert_eq!((bad.style.as_str(), bad.sort_mode.as_str(), bad.click_action.as_str()), ("card", "default", "stream"));
+        assert_eq!(ProfileSettings::default().continue_watching, ContinueWatchingSettings::default());
+    }
+
+    #[test]
+    fn advanced_audio_and_codepage_defaults_are_sanitized() {
+        let p = PlayerSettings::default();
+        assert!(!p.audio_passthrough);
+        assert!(p.subtitle_codepage.is_empty());
+        let bad = PlayerSettings { subtitle_codepage: "not;a;codepage".into(), ..Default::default() }.sanitized();
+        assert!(bad.subtitle_codepage.is_empty());
+        let arabic = PlayerSettings { subtitle_codepage: "CP1256".into(), audio_passthrough: true, ..Default::default() }.sanitized();
+        assert_eq!(arabic.subtitle_codepage, "cp1256");
+        assert!(arabic.audio_passthrough);
+    }
+
+    #[test]
+    fn phase2_defaults_and_ranges() {
+        let p = PlayerSettings::default();
+        assert!(!p.reuse_last_link_enabled && p.reuse_last_link_cache_hours == 24);
+        assert!(!p.auto_play_fallback_on_failure && p.auto_play_fallback_max_sources == 3 && p.auto_play_fallback_startup_timeout_seconds == 15);
+        assert_eq!((p.auto_play_mode.as_str(), p.auto_play_source.as_str(), p.auto_play_timeout_seconds), ("manual", "allSources", 3));
+        assert!(!p.auto_play_next_episode_enabled && p.auto_play_next_episode_fallback_enabled);
+        assert!(p.auto_play_prefer_binge_group && !p.auto_play_reuse_binge_group && !p.preload_next_episode_sources);
+        assert!(p.chapter_title_enabled && p.hold_to_speed_enabled && p.show_parental_guide);
+        assert_eq!(p.hold_to_speed_value, 2.0);
+        assert_eq!((p.audio_amplification_db, p.center_mix_level_db, p.audio_output_channels.as_str()), (0, 0, "2.0"));
+        assert!(!p.buffer_enabled && p.min_buffer_ms == 15_000 && p.max_buffer_ms == 45_000 && p.target_buffer_size_mb == 150 && p.back_buffer_size_mb == 50);
+        assert!(!p.vod_cache_enabled && p.vod_cache_size_mode == "auto" && p.vod_cache_size_mb == 500);
+
+        let bad = PlayerSettings {
+            auto_play_mode: "bad".into(), auto_play_source: "bad".into(), auto_play_timeout_seconds: 11,
+            hold_to_speed_value: 9.0, audio_amplification_db: 99, center_mix_level_db: 99,
+            audio_output_channels: "9.9".into(), buffer_enabled: true, min_buffer_ms: 1,
+            max_buffer_ms: 9_000_000, target_buffer_size_mb: 1, vod_cache_size_mode: "bad".into(),
+            vod_cache_size_mb: 1, ..Default::default()
+        }.sanitized();
+        assert_eq!((bad.auto_play_mode.as_str(), bad.auto_play_source.as_str()), ("manual", "allSources"));
+        assert_eq!(bad.auto_play_timeout_seconds, 10);
+        assert_eq!(bad.hold_to_speed_value, 4.0);
+        assert_eq!((bad.audio_amplification_db, bad.center_mix_level_db, bad.audio_output_channels.as_str()), (10, 30, "2.0"));
+        assert_eq!((bad.min_buffer_ms, bad.max_buffer_ms, bad.target_buffer_size_mb), (5_000, 1_200_000, 50));
+        assert_eq!((bad.vod_cache_size_mode.as_str(), bad.vod_cache_size_mb), ("auto", 100));
+    }
+
+    #[test]
+    fn meta_screen_defaults_and_section_lookup() {
+        let meta = MetaScreenSettings::default();
+        assert_eq!(meta.sections.len(), 10);
+        assert!(meta.sections.iter().all(|s| s.enabled));
+        assert_eq!(meta.sections[0].key, "actions");
+        assert_eq!(meta.background_mode, "dominant_color");
+        assert_eq!(meta.episode_card_style, "horizontal");
+        assert!(meta.show_overall_ratings);
+        assert!(meta.section_enabled("overview"));
+        assert!(meta.section_enabled("aSectionTheOriginalAddsLater"));
+        let off = MetaSectionSetting { key: "cast".into(), enabled: false, order: 3 };
+        let meta = MetaScreenSettings { sections: vec![off], background_mode: "bad".into(), episode_card_style: "bad".into(), episode_ratings_visibility: "bad".into(), ..Default::default() }.sanitized();
+        assert!(!meta.section_enabled("cast"));
+        assert_eq!(meta.background_mode, "dominant_color");
+        assert_eq!(meta.episode_card_style, "horizontal");
+        assert_eq!(meta.episode_ratings_visibility, "SHOW_ALL");
+    }
     use super::*;
 
     #[test]

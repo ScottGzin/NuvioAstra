@@ -19,7 +19,7 @@ pub struct MetaPerson {
     pub name: String,
     pub role: Option<String>,
     pub photo: Option<String>,
-    /// TMDB person id (cast from TMDB): opens the person's page.
+    /// TMDB person id (cast filled from TMDB): opens the person's page.
     pub tmdb_id: Option<i64>,
 }
 
@@ -34,8 +34,6 @@ pub struct MetaVideo {
     pub season: Option<i64>,
     pub episode: Option<i64>,
     pub overview: Option<String>,
-    /// Poster of the episode's season (TMDB).
-    pub season_poster: Option<String>,
 }
 
 /// `MetaTrailer`: `key` is a YouTube video id (or URL) when `site` is YouTube.
@@ -117,6 +115,33 @@ fn trailers(meta: &Map<String, Value>) -> Vec<MetaTrailer> {
         .collect()
 }
 
+impl MetaDetails {
+    /// Custom poster source of the original (`MetaDetails.withCustomPosterUrls`): poster and
+    /// background are replaced, the logo keeps the title's own artwork.
+    pub fn apply_custom_poster(&mut self, pattern: &str, screen: &str, screens: &[String]) {
+        if pattern.trim().is_empty() || !screens.iter().any(|enabled| enabled == screen) {
+            return;
+        }
+        if let Some(url) = crate::catalog::resolve_poster_template(pattern, &self.id, &self.content_type, "poster") {
+            self.poster = Some(url);
+        }
+        if pattern.contains("{shape}") {
+            if let Some(url) = crate::catalog::resolve_poster_template(pattern, &self.id, &self.content_type, "landscape") {
+                self.background = Some(url);
+            }
+        }
+    }
+}
+
+/// A studio (`production_companies`) or a network (`networks`) of a title, from TMDB.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MetaCompany {
+    pub id: Option<i64>,
+    pub name: String,
+    pub logo: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MetaDetails {
@@ -144,6 +169,10 @@ pub struct MetaDetails {
     pub default_video_id: Option<String>,
     pub videos: Vec<MetaVideo>,
     pub trailers: Vec<MetaTrailer>,
+    /// Studios of the title (TMDB); empty when TMDB is off or does not know it.
+    pub companies: Vec<MetaCompany>,
+    /// Networks of a series (TMDB).
+    pub networks: Vec<MetaCompany>,
 }
 
 impl MetaDetails {
@@ -270,7 +299,6 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
                 season: int_like(v, "season"),
                 episode: int_like(v, "episode"),
                 overview: vs("overview").or_else(|| vs("description")),
-                season_poster: None,
             })
         })
         .collect();
@@ -299,6 +327,8 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
         default_video_id,
         videos,
         trailers: trailers(meta),
+        companies: Vec::new(),
+        networks: Vec::new(),
     })
 }
 

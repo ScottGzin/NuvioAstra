@@ -30,6 +30,8 @@ export function TmdbEntity({ kind, id, name, onBack, onOpen }: Props) {
 
   useEffect(() => {
     let cancelled = false;
+    setPage(null);
+    setError(null);
     api.tmdbEntity(kind, id).then(
       (p) => {
         if (cancelled) return;
@@ -85,9 +87,7 @@ export function TmdbEntity({ kind, id, name, onBack, onOpen }: Props) {
               <div className="muted small">{t(KIND_LABEL[kind])}{header.subtitle ? ` · ${t(header.subtitle)}` : ""}</div>
               <h1>{header.name || name}</h1>
               {header.facts.map((f) => <div key={f} className="muted small">{f}</div>)}
-              {header.description && (
-                <p className={`entity-bio ${more ? "open" : ""}`}>{header.description}</p>
-              )}
+              {header.description && <p className={`entity-bio ${more ? "open" : ""}`}>{header.description}</p>}
               {header.description && header.description.length > 420 && (
                 <button className="link" onClick={() => setMore(!more)}>{more ? t("Mostrar menos") : t("Mostrar mais")}</button>
               )}

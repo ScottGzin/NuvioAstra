@@ -1,6 +1,6 @@
 [package]
 name = "nuvio-plugins"
-description = "Nuvio Astra scraper plugins: repository manifests, the QuickJS sandbox and its host bridges (UI-free)."
+description = "Nuvio Astra plugin contract: repository manifests, scraper metadata and runtime results (UI-free)."
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -9,19 +9,20 @@ publish.workspace = true
 [dependencies]
 serde = { workspace = true }
 serde_json = { workspace = true }
+base64 = { workspace = true }
+md-5 = { workspace = true }
+sha1 = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+aes = { workspace = true }
+cbc = { workspace = true }
+cipher = { workspace = true }
+hex = { workspace = true }
+pbkdf2 = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["net"] }
+url = { workspace = true }
+tokio = { workspace = true }
 reqwest = { workspace = true }
-base64 = "0.22"
-md-5 = "0.10"
-sha1 = "0.10"
-sha2 = "0.10"
-hmac = "0.12"
-aes = "0.8"
-cbc = { version = "0.1", features = ["alloc"] }
-cipher = "0.4"
-hex = "0.4"
-pbkdf2 = "0.12"
-url = "2"
+nuvio-core = { path = "../nuvio-core" }
 rquickjs = { version = "0.14", features = ["futures", "array-buffer", "parallel"] }
 scraper = "0.29"

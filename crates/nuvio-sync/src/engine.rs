@@ -594,9 +594,10 @@ impl Engine {
             self.pull_library(st, profile, report, &alive).await?;
             self.pull_progress(st, profile, report, &alive).await?;
             self.pull_watched(st, profile, report, &alive).await?;
-            self.pull_collections(st, profile, &account, report, &alive).await?;
+            self.pull_collections(st, profile, report, &alive).await?;
             self.sync_home(st, profile, &account, report, &alive).await?;
             self.sync_player_settings(st, profile, &account, report, &alive).await?;
+            self.sync_provider_credentials(st, profile, report, &alive).await?;
             // What changed here, and what the merge above queued.
             self.push_profile(st, profile, report).await?;
         }
@@ -689,44 +690,25 @@ impl Engine {
         Ok(())
     }
 
-    /// `CollectionSyncService`: pull, and push the whole list when it was edited here (the
-    /// original sends the complete JSON with `sync_push_collections`). Edited here = different from
-    /// what this computer and the account last agreed on; an edit here wins over a remote one made
-    /// meanwhile, as in the original (its push replaces the list). No row = the account has no
-    /// collections for the profile.
-    async fn pull_collections(&self, st: &AppStore, profile: i64, account: &str, report: &mut Report, alive: &(dyn Fn() -> bool + Sync)) -> Result<(), AccountError> {
+    /// `CollectionSyncService.pullFromServer`: read only (Astra has no collection editor, so nothing
+    /// is pushed). No row = the account has no collections for the profile: the local copy stays.
+    async fn pull_collections(&self, st: &AppStore, profile: i64, report: &mut Report, alive: &(dyn Fn() -> bool + Sync)) -> Result<(), AccountError> {
         let Some(rows) = self.step(report, "coleções", self.call("sync_pull_collections", json!({ "p_profile_id": profile }))).await? else { return Ok(()) };
+        let Some(row) = rows.as_array().and_then(|a| a.first()).cloned() else { return Ok(()) };
         if !alive() {
             return Ok(());
         }
-        let remote = match rows.as_array().and_then(|a| a.first()).and_then(|row| row.get("collections_json")) {
-            Some(v) if v.is_array() => Some(v.clone()),
+        let remote = match row.get("collections_json") {
+            Some(v) if v.is_array() => v.clone(),
             // A JSON string (older rows) or null.
-            Some(Value::String(text)) => Some(serde_json::from_str::<Value>(text).ok().filter(Value::is_array).unwrap_or_else(|| json!([]))),
-            Some(_) => Some(json!([])),
-            None => None,
+            Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok().filter(Value::is_array).unwrap_or_else(|| json!([])),
+            _ => json!([]),
         };
-        let local = st.collections(profile)?;
-        let base: Option<Value> = st.sync_base("collections", profile, account)?;
-        // Also collections made here for an account that has none yet.
-        let first_here = remote.is_none() && local.as_ref().and_then(Value::as_array).is_some_and(|a| !a.is_empty());
-        let edited_here = first_here || matches!((&base, &local), (Some(b), Some(l)) if b != l);
-        if edited_here {
-            let Some(local) = local else { return Ok(()) };
-            let params = self.with_origin(json!({ "p_profile_id": profile, "p_collections_json": local }));
-            if self.step(report, "coleções", self.call("sync_push_collections", params)).await?.is_some() {
-                st.set_sync_base("collections", profile, account, &local)?;
-                report.sent += 1;
-            }
-            return Ok(());
-        }
-        let Some(remote) = remote else { return Ok(()) };
-        if local.as_ref() != Some(&remote) {
+        if st.collections(profile)?.as_ref() != Some(&remote) {
             st.set_collections(profile, &remote)?;
             report.received += remote.as_array().map_or(0, Vec::len);
             mark_changed(report, "collections");
         }
-        st.set_sync_base("collections", profile, account, &remote)?;
         Ok(())
     }
 
@@ -780,6 +762,45 @@ impl Engine {
         let params = self.with_origin(json!({ "p_profile_id": profile, "p_platform": crate::home::PLATFORM, "p_settings_json": crate::home::payload(remote, &merged) }));
         if self.step(report, "ordem do Início", self.call("sync_push_home_catalog_settings", params)).await?.is_some() {
             st.set_sync_base("home", profile, account, &merged)?;
+            report.sent += 1;
+        }
+        Ok(())
+    }
+
+    /// `ProviderCredentialSync`: the account keeps API keys per profile apart from the settings
+    /// blob — `tmdb`, `mdblist`, `debrid:torbox`, `debrid:premiumize`, `debrid:realdebrid`,
+    /// `animeskip`, `introdb`. The account's values win; a key entered here that the account does
+    /// not have yet is sent, so the next device receives it.
+    async fn sync_provider_credentials(&self, st: &AppStore, profile: i64, report: &mut Report, alive: &(dyn Fn() -> bool + Sync)) -> Result<(), AccountError> {
+        let params = json!({ "p_profile_id": profile });
+        let Some(rows) = self.step(report, "credenciais", self.call("sync_pull_provider_credentials", params)).await? else { return Ok(()) };
+        if !alive() {
+            return Ok(());
+        }
+        let remote = credentials_of(&rows);
+        let mut local = st.provider_credentials()?.remove(&profile).unwrap_or_default();
+        let mut changed = false;
+        for (provider, key) in &remote {
+            if local.get(provider) != Some(key) {
+                local.insert(provider.clone(), key.clone());
+                changed = true;
+            }
+        }
+        st.set_provider_credentials(profile, local.clone())?;
+        if changed {
+            report.received += 1;
+            mark_changed(report, "credentials");
+        }
+        let missing: Vec<Value> = local
+            .iter()
+            .filter(|(provider, _)| !remote.contains_key(*provider))
+            .map(|(provider, key)| json!({ "provider": provider, "credential_json": { "api_key": key } }))
+            .collect();
+        if missing.is_empty() || !alive() {
+            return Ok(());
+        }
+        let params = self.with_origin(json!({ "p_profile_id": profile, "p_credentials": missing }));
+        if self.step(report, "credenciais", self.call("sync_push_provider_credentials", params)).await?.is_some() {
             report.sent += 1;
         }
         Ok(())
@@ -1007,7 +1028,7 @@ impl Engine {
                 index,
                 local_name: local.map(|p| p.name.clone()),
                 remote_name: remote.map(|p| p.name.clone()),
-                profile_differs: matches!((local, remote), (Some(l), Some(r)) if l.name != r.name || !l.avatar_color_hex.eq_ignore_ascii_case(&r.avatar_color_hex) || l.avatar_id != r.avatar_id || l.avatar_url != r.avatar_url),
+                profile_differs: matches!((local, remote), (Some(l), Some(r)) if l.name != r.name || !l.avatar_color_hex.eq_ignore_ascii_case(&r.avatar_color_hex) || l.avatar_id != r.avatar_id),
                 shares_primary_addons: local.or(remote).is_some_and(|p| p.index != 1 && p.uses_primary_addons),
                 pending: state.profiles.get(&index).map_or(0, |p| p.pending_count()),
                 ..Default::default()
@@ -1176,6 +1197,7 @@ impl Engine {
     /// `verifyPin`: the account checks it (and applies its lockout); offline, signed out or with
     /// another account, the cached hash of the last successful check is used.
     pub async fn verify_pin(&self, index: i64, pin: &str) -> PinResult {
+        let signed_in = self.session.lock().await.is_some();
         if self.session_owns_profiles().await {
             match self.call("verify_profile_pin", json!({ "p_profile_id": index, "p_pin": pin })).await {
                 Ok(v) => {
@@ -1197,16 +1219,22 @@ impl Engine {
                 Err(_) => {}
             }
         }
-        self.verify_pin_locally(index, pin)
+        self.verify_pin_locally(index, pin, !signed_in)
     }
 
-    fn verify_pin_locally(&self, index: i64, pin: &str) -> PinResult {
+    fn verify_pin_locally(&self, index: i64, pin: &str, allow_first_offline: bool) -> PinResult {
         let profile = self.st().profiles().ok().and_then(|p| p.get(index).cloned());
         if !profile.as_ref().is_some_and(|p| p.pin_enabled) {
             return PinResult { unlocked: true, retry_after_seconds: 0, message: None };
         }
         let profile = profile.expect("checked");
         let Some(cached) = self.pin_cache().get(&index).cloned() else {
+            // Offline first unlock only when signed out (so a wrong account cannot claim another
+            // account's profiles). Registers a salted SHA-256, never the PIN itself.
+            if allow_first_offline {
+                let _ = self.remember_pin(index, pin);
+                return PinResult { unlocked: true, retry_after_seconds: 0, message: None };
+            }
             return PinResult { unlocked: false, retry_after_seconds: 0, message: Some("Este computador ainda não consegue conferir esse PIN. Entre na conta Nuvio dona deste perfil, com internet, para continuar.".into()) };
         };
         if !cached.profile_updated_at.is_empty() && profile.updated_at.as_deref().is_some_and(|u| !u.is_empty() && u != cached.profile_updated_at) {
@@ -1312,6 +1340,28 @@ fn mark_changed(report: &mut Report, kind: &str) {
     if !report.changed.iter().any(|k| k == kind) {
         report.changed.push(kind.to_string());
     }
+}
+
+/// Rows of `sync_pull_provider_credentials`: `provider` → the credential's `api_key` (or
+/// `client_id` for `animeskip`). Empty values are dropped, as the original does.
+fn credentials_of(rows: &Value) -> BTreeMap<String, String> {
+    rows.as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|row| {
+                    let provider = row.get("provider").and_then(Value::as_str)?.trim();
+                    let credential = row.get("credential_json")?;
+                    let value = ["api_key", "client_id"]
+                        .iter()
+                        .find_map(|field| credential.get(*field).and_then(Value::as_str))
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())?;
+                    (!provider.is_empty()).then(|| (provider.to_string(), value.to_string()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// `settings_json` of a `sync_pull_*settings*` answer.
@@ -1458,6 +1508,25 @@ fn watched_push(w: &WatchedItem) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_credentials_keep_the_account_values_and_drop_empty_ones() {
+        let rows = json!([
+            {"provider":"tmdb","credential_json":{"api_key":"tmdb-key"}},
+            {"provider":"debrid:torbox","credential_json":{"api_key":"  tb-key  "}},
+            {"provider":"mdblist","credential_json":{"api_key":""}},
+            {"provider":"animeskip","credential_json":{"client_id":"client"}},
+            {"provider":"","credential_json":{"api_key":"x"}}
+        ]);
+        let credentials = credentials_of(&rows);
+        assert_eq!(credentials.get("tmdb").map(String::as_str), Some("tmdb-key"));
+        assert_eq!(credentials.get("debrid:torbox").map(String::as_str), Some("tb-key"));
+        assert_eq!(credentials.get("animeskip").map(String::as_str), Some("client"));
+        assert!(!credentials.contains_key("mdblist"));
+        assert_eq!(credentials.len(), 3);
+        assert!(credentials_of(&json!([])).is_empty());
+    }
     use super::*;
 
     #[test]

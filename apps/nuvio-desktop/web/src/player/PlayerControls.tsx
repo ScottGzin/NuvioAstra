@@ -9,13 +9,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import type { PlayerSnapshot, ResizeMode, Track } from "../types";
 import { EnhanceMenu } from "./EnhanceMenu";
-import { ChapterTicks, ChaptersMenu } from "./PlayerExtras";
 import { reachedEnd } from "./episodes";
 import { t } from "../i18n";
-
-function decimalSpeed(v: number): string {
-  return String(v).replace(".", ",");
-}
 
 export function formatTime(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds || 0));
@@ -45,11 +40,8 @@ const Icons = {
   pip: svg(<><rect x="3" y="5" width="18" height="14" rx="2.5" /><rect x="12" y="11" width="6.5" height="5.5" rx="1.2" /></>),
   fullscreen: svg(<><path d="M4 9V4h5" /><path d="M20 9V4h-5" /><path d="M4 15v5h5" /><path d="M20 15v5h-5" /></>),
   exitFullscreen: svg(<><path d="M9 4v5H4" /><path d="M15 4v5h5" /><path d="M9 20v-5H4" /><path d="M15 20v-5h5" /></>),
-  download: svg(<><path d="M12 4v11" /><path d="M7.5 10.5L12 15l4.5-4.5" /><path d="M5 19.5h14" /></>),
   next: svg(<><path d="M5.5 5v14l10-7z" /><path d="M19 5v14" /></>),
   close: svg(<><path d="M6 6l12 12" /><path d="M18 6L6 18" /></>),
-  sources: svg(<><rect x="3.5" y="4.5" width="17" height="15" rx="2.5" /><path d="M7.5 9h9" /><path d="M7.5 12.5h9" /><path d="M7.5 16h5" /></>),
-  episodes: svg(<><rect x="3.5" y="5" width="12" height="9" rx="1.8" /><path d="M7 17.5h12.5V9" /></>),
 };
 
 interface Props {
@@ -65,40 +57,37 @@ interface Props {
   subtitles?: ReactNode;
   /** A series with a following episode: opens its sources. */
   next?: { label: string; disabled: boolean; open(): void };
-  /** Downloads what is playing. */
-  onDownload?(): void;
-  /** Full player: the audio menu (track, delay, amplification, downmix) instead of the track list. */
-  audio?: ReactNode;
-  /** Another source of what is playing / the series' episodes, without leaving the video. */
+  /** Hold the forward button to play faster (the original's holdToSpeed). */
+  holdSpeed?: { enabled: boolean; value: number };
+  /** Opens the chapters panel when the video provides chapters. */
+  onChapters?(): void;
+  /** Opens the sources of the current video without leaving the player. */
   onSources?(): void;
-  onEpisodes?(): void;
-  /** Holding "+10 s" plays at this speed while held (0 = off). */
-  holdSpeed?: number;
 }
 
-export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscreen, onClose, onPictureInPicture, subtitles, next, onDownload, audio: audioMenu, onSources, onEpisodes, holdSpeed = 0 }: Props) {
-  // "Segurar para acelerar" on the +10 s button: a short press seeks, a long one speeds up.
-  const hold = useRef<{ timer: number; held: boolean; speed: number } | null>(null);
+export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscreen, onClose, onPictureInPicture, subtitles, next, holdSpeed, onChapters, onSources }: Props) {
+  const holdTimer = useRef<number>(0);
+  const holdActive = useRef(false);
+  const holdSpeedBefore = useRef<number>(1);
   const startHold = () => {
-    if (!holdSpeed) return;
-    const speed = s?.speed ?? 1;
-    const timer = window.setTimeout(() => {
-      if (!hold.current) return;
-      hold.current.held = true;
-      void api.playerCommand({ type: "setSpeed", speed: holdSpeed });
-    }, 400);
-    hold.current = { timer, held: false, speed };
+    if (!holdSpeed?.enabled) return;
+    holdSpeedBefore.current = s?.speed ?? 1;
+    holdActive.current = false;
+    window.clearTimeout(holdTimer.current);
+    holdTimer.current = window.setTimeout(() => {
+      holdActive.current = true;
+      void api.playerCommand({ type: "setSpeed", speed: holdSpeed.value });
+    }, 350);
   };
-  /** `true` when the press was a hold (the click must not seek). */
-  const endHold = (): boolean => {
-    const h = hold.current;
-    hold.current = null;
-    if (!h) return false;
-    window.clearTimeout(h.timer);
-    if (h.held) void api.playerCommand({ type: "setSpeed", speed: h.speed });
-    return h.held;
+  const endHold = () => {
+    window.clearTimeout(holdTimer.current);
+    if (holdActive.current) {
+      holdActive.current = false;
+      void api.playerCommand({ type: "setSpeed", speed: holdSpeedBefore.current });
+    } else if (holdSpeed?.enabled) {
+      void api.playerCommand({ type: "seek", seconds: 10, relative: true });
+    }
   };
-  const wasHeld = useRef(false);
   const [seekDraft, setSeekDraft] = useState<number | null>(null);
   const [mode, setMode] = useState<ResizeMode>("fit");
   const duration = s?.duration ?? 0;
@@ -150,7 +139,6 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
           <div className="timeline-buffered" style={{ width: pct(buffered) }} />
           <div className="timeline-played" style={{ width: pct(position) }} />
           <div className="timeline-dot" style={{ left: pct(position) }} />
-          {s && <ChapterTicks snapshot={s} />}
           <input
             className="seek"
             type="range"
@@ -180,20 +168,14 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
               {Icons.back}<span>10</span>
             </button>
             <button
-              className={`pc-btn pc-skip ${holdSpeed ? "holdable" : ""}`}
-              aria-label={t("Avançar 10 s")}
-              title={holdSpeed ? t("Segure para acelerar ({speed}x)", { speed: decimalSpeed(holdSpeed) }) : undefined}
-              onPointerDown={startHold}
-              onPointerUp={() => { wasHeld.current = endHold(); }}
-              onPointerLeave={() => { if (hold.current) wasHeld.current = endHold(); }}
-              onClick={() => {
-                if (wasHeld.current) {
-                  wasHeld.current = false;
-                  return;
-                }
-                void api.playerCommand({ type: "seek", seconds: 10, relative: true });
-              }}
-              data-testid="skip-forward"
+              className={`pc-btn pc-skip ${holdActive.current ? "holding" : ""}`}
+              aria-label={holdSpeed?.enabled ? t("Avançar 10 s (segure para acelerar)") : t("Avançar 10 s")}
+              data-testid="forward-10"
+              onPointerDown={holdSpeed?.enabled ? startHold : undefined}
+              onPointerUp={holdSpeed?.enabled ? endHold : undefined}
+              onPointerLeave={holdSpeed?.enabled ? endHold : undefined}
+              onPointerCancel={holdSpeed?.enabled ? endHold : undefined}
+              onClick={holdSpeed?.enabled ? undefined : () => void api.playerCommand({ type: "seek", seconds: 10, relative: true })}
             >
               <span>10</span>{Icons.forward}
             </button>
@@ -210,21 +192,20 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
             {Icons.next}<span>{t("Próximo episódio")}</span>
           </button>
         )}
-        {onEpisodes && (
-          <button className="pc-btn pc-next" aria-label={t("Episódios")} title={t("Episódios (E)")} data-testid="player-episodes-btn" onClick={onEpisodes}>
-            {Icons.episodes}<span>{t("Episódios")}</span>
+        {onSources && (
+          <button className="pc-btn pc-chapters" aria-label={t("Fontes no player")} data-testid="player-sources" onClick={onSources}>
+            {t("Fontes")}
           </button>
         )}
-        {onSources && (
-          <button className="pc-btn pc-next" aria-label={t("Trocar fonte")} title={t("Trocar fonte (O)")} data-testid="player-sources-btn" onClick={onSources}>
-            {Icons.sources}<span>{t("Fontes")}</span>
+        {onChapters && (
+          <button className="pc-btn pc-chapters" aria-label={t("Capítulos")} data-testid="chapters" onClick={onChapters}>
+            {t("Capítulos")}
           </button>
         )}
         <span className="spacer" />
         <div className="pc-panel">
           {!live && volumeControl}
-          {audioMenu}
-          {!audioMenu && audio.length > 1 && (
+          {audio.length > 1 && (
             <select className="pc-select" aria-label={t("Faixa de áudio")} value={s?.aid ?? "no"} onChange={(e) => void api.playerCommand({ type: "setAudioTrack", id: e.target.value })}>
               {audio.map((t) => <option key={t.id} value={String(t.id)}>{trackLabel(t)}</option>)}
             </select>
@@ -253,9 +234,7 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
               <option value="stretch">{t("Esticar")}</option>
             </select>
           )}
-          {!live && s && <ChaptersMenu snapshot={s} />}
           {!live && s && <EnhanceMenu key={`enhance-${s.session}`} snapshot={s} />}
-          {onDownload && <button className="pc-icon" aria-label={t("Baixar este vídeo")} title={t("Baixar este vídeo")} data-testid="player-download" onClick={onDownload}>{Icons.download}</button>}
           {onPictureInPicture && <button className="pc-icon" aria-label={t("Picture-in-picture")} onClick={onPictureInPicture}>{Icons.pip}</button>}
           {onClose && <button className="pc-icon" aria-label={t("Fechar")} onClick={onClose}>{Icons.close}</button>}
           <button className="pc-icon" aria-label={fullscreen ? t("Sair da tela cheia") : t("Tela cheia")} onClick={onToggleFullscreen}>

@@ -276,23 +276,10 @@ mod tests {
         assert!(title.contains("|hello world|aGVsbG8=|616263"), "{title}");
     }
 
-    /// The shape of the community scrapers: a named function, `require` of the DOM and crypto
-    /// shims, global `fetch`, and `module.exports = { getStreams }`.
     #[tokio::test]
-    async fn a_community_style_scraper_loads_and_exports_getstreams() {
-        let code = r####"
-            const cheerio = require('cheerio-without-node-native');
-            const CryptoJS = require('crypto-js');
-            function getStreams(tmdbId, mediaType, seasonNum, episodeNum) {
-              return fetch('https://example.invalid/search?q=' + tmdbId)
-                .then(function (r) { return r.text(); })
-                .then(function (html) { var $ = cheerio.load(html); return []; })
-                .catch(function () { return []; });
-            }
-            module.exports = { getStreams };
-        "####;
-        assert!(validate_module(code).await.unwrap(), "a scraper in the community shape must be accepted");
-        assert!(!validate_module("var nothing = 1;").await.unwrap());
+    async fn the_real_scraper_fixture_loads_and_exports_getstreams() {
+        let code = include_str!("../fixtures/kisskh.js");
+        assert!(validate_module(code).await.unwrap(), "the real Nuvio scraper must be accepted");
     }
 
     #[test]

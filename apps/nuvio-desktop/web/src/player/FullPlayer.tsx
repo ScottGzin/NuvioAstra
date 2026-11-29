@@ -1,30 +1,170 @@
-// Whole-window player: the video uses the full client area (rect `null`) and the controls fade
-// out after 3 s without mouse movement.
-// - Without leaving the video: another source ("Fontes", O), another episode ("Episódios", E), the
-//   next episode (N), chapters, the audio menu (track, delay, amplification, downmix).
-// - Keyboard and mouse: see `SHORTCUTS` ("?"). A click on the video pauses, a double click is full
-//   screen, holding the click (or L) plays faster while held, the wheel changes the volume.
-// - Content warnings (IMDb parents guide) for a few seconds when a movie or episode starts.
+// Whole-window player: on Windows/macOS the video uses the full client area (rect `null`) under
+// the transparent page and the controls fade out after 3 s without mouse movement. On Linux the
+// video is a native X11 window above the WebView, so the page keeps it inside the rectangle the
+// chrome leaves free (see `useNativeVideoRect`).
+//
+// Keyboard (the original desktop player's bindings): Space/Enter pause, ←/→ seek 10 s, ↑/↓ volume,
+// M mute, F/F11 full screen, N next episode, S subtitles, C chapters, E sources, P picture-in-
+// picture, Esc closes the top panel and then the player. Mouse: wheel seeks, a click toggles
+// playback, a double click seeks at the sides and toggles full screen in the middle.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { api } from "../api";
 import { listen } from "../tauri";
+import type { CssRect, MetaVideo, ParentalGuide, PlayerSettings } from "../types";
+import { playbackItem } from "../library";
 import { usePlayer } from "./PlayerContext";
 import { P2pStats } from "./P2pStats";
 import { EnhanceNotice } from "./EnhanceMenu";
+import { ChaptersPanel } from "./ChaptersPanel";
+import { InPlayerSources } from "./InPlayerSources";
 import { PlayerControls } from "./PlayerControls";
 import { airDate, episodeTitle, hasAired, nextEpisode } from "./episodes";
 import { NextEpisodePanel } from "./NextEpisodePanel";
 import { PlaybackMoments, reachedNextEpisode, useMoments } from "./PlaybackMoments";
 import { SubtitleMenu } from "./SubtitleMenu";
-import { AudioMenu, ContentWarnings, EpisodePicker, ShortcutsHelp } from "./PlayerExtras";
-import { startDownload } from "../sources";
-import type { MetaVideo, PlaybackExtras } from "../types";
+import { SubmitIntroDialog } from "./SubmitIntroDialog";
+import { PartyPanel } from "../components/PartyPanel";
 import { t } from "../i18n";
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
-type Panel = { kind: "next" } | { kind: "sources" } | { kind: "episodes" } | { kind: "episode"; video: MetaVideo };
+/** IMDb parents guide of the title, for a few seconds when playback starts (Settings → Assistidos). */
+function ContentWarnings({ id }: { id: string }) {
+  const [guide, setGuide] = useState<ParentalGuide | null>(null);
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    setGuide(null);
+    setGone(false);
+    api.parentalGuide(id).then((g) => { if (alive) setGuide(g); }, () => {});
+    return () => { alive = false; };
+  }, [id]);
+  useEffect(() => {
+    if (!guide) return;
+    const timer = window.setTimeout(() => setGone(true), 8000);
+    return () => window.clearTimeout(timer);
+  }, [guide]);
+  if (!guide || gone) return null;
+  const rows: [string, string | null][] = [
+    [t("Nudez"), guide.nudity],
+    [t("Violência"), guide.violence],
+    [t("Linguagem"), guide.profanity],
+    [t("Álcool"), guide.alcohol],
+    [t("Cenas assustadoras"), guide.frightening],
+  ];
+  const shown = rows.filter(([, value]) => !!value);
+  if (!shown.length) return null;
+  return (
+    <div className="content-warnings" role="status" aria-live="polite" data-testid="content-warnings">
+      <b>{t("Avisos de conteúdo")}</b>
+      {shown.map(([label, value]) => (
+        <span key={label}><span className="muted">{label}:</span> {value}</span>
+      ))}
+    </div>
+  );
+}
+
+interface VideoLayout {
+  /** `null` = the whole window. */
+  rect: CssRect | null;
+  /** Parts of `rect` the page needs for its chrome (the video is cut out there on Linux). */
+  holes: CssRect[];
+}
+
+/**
+ * The picture occupies the whole window, like the Windows backend: the chrome is cut out of the
+ * native video window where it is visible, so no empty bands are left around the picture while
+ * the controls are hidden. A dropdown menu is the exception — it is tall, so the picture is
+ * letterboxed above it instead of being cut through.
+ */
+function videoLayout(root: HTMLElement, chrome: boolean): VideoLayout {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const holes: CssRect[] = [];
+  const cut = (nodes: NodeListOf<HTMLElement>) => {
+    for (const node of nodes) {
+      const rect = node.getBoundingClientRect();
+      if (rect.height > 0) {
+        holes.push({ x: Math.round(rect.left), y: Math.round(rect.top), width: Math.round(rect.width), height: Math.round(rect.height) });
+      }
+    }
+  };
+  // Everything the picture must not cover: the panels opened inside the player (sources, chapters,
+  // next episode) and the skip/next cards. The video keeps playing around them; nothing is panned
+  // or resized, so opening a panel never pushes the picture aside.
+  cut(root.querySelectorAll<HTMLElement>(".chapters-panel, .next-panel, .player-moments, .player-seek-hint"));
+  if (chrome) {
+    // Dropdown menus fade out with the control bar they belong to, so they only need a hole while
+    // the chrome is shown.
+    cut(root.querySelectorAll<HTMLElement>(".pc-enhance-menu"));
+    let top = 0;
+    for (const node of root.querySelectorAll<HTMLElement>(".full-player-top, .enhance-notice")) {
+      const rect = node.getBoundingClientRect();
+      if (rect.height > 0) top = Math.max(top, rect.bottom);
+    }
+    if (top > 0) holes.push({ x: 0, y: 0, width, height: Math.round(top) });
+    const controls = root.querySelector<HTMLElement>(".controls");
+    if (controls) {
+      const top = controls.getBoundingClientRect().top;
+      if (top < height) holes.push({ x: 0, y: Math.round(top), width, height: Math.round(height - top) });
+    }
+  }
+  return { rect: null, holes };
+}
+
+/**
+ * Linux draws mpv in a native X11 window above the WebView, so HTML can never paint over the
+ * picture: the video fills the window and the areas the chrome needs are cut out of it. `pip`
+ * leaves the layout alone (the picture lives in the PiP window and Rust keeps the last one).
+ */
+function useNativeVideoRect(
+  root: RefObject<HTMLDivElement | null>,
+  chrome: boolean,
+  pip: boolean,
+) {
+  const [native, setNative] = useState<boolean | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api.platform().then((os) => !cancelled && setNative(os === "linux"), () => setNative(false));
+    return () => { cancelled = true; };
+  }, []);
+  useEffect(() => {
+    document.documentElement.classList.toggle("native-video", native === true);
+    return () => document.documentElement.classList.remove("native-video");
+  }, [native]);
+  useEffect(() => {
+    if (native === null || pip) return;
+    if (!native) { void api.playerRect(null); return; }
+    const element = root.current;
+    if (!element) return;
+    let frame = 0;
+    let sent = "";
+    const send = () => {
+      frame = 0;
+      const layout = videoLayout(element, chrome);
+      const key = JSON.stringify(layout);
+      if (key === sent) return;
+      sent = key;
+      void api.playerRect(layout.rect, layout.holes);
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(send); };
+    schedule();
+    const sizes = new ResizeObserver(schedule);
+    sizes.observe(element);
+    element.querySelectorAll(".full-player-top, .controls").forEach((node) => sizes.observe(node));
+    // Menus (subtitles, enhancements) and the skip/next cards mount and change class on demand.
+    const changes = new MutationObserver(schedule);
+    changes.observe(element, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      sizes.disconnect();
+      changes.disconnect();
+      window.removeEventListener("resize", schedule);
+    };
+  }, [native, chrome, pip, root]);
+}
 
 export function FullPlayer() {
   const player = usePlayer();
@@ -35,50 +175,54 @@ export function FullPlayer() {
   const live = session?.live === true;
   const moments = useMoments(snapshot, !live);
   const episode = session?.episode;
-  const meta = episode?.meta ?? session?.movie ?? null;
   const next = useMemo(() => (episode ? nextEpisode(episode) : null), [episode]);
   const nextAired = next !== null && hasAired(next.released);
-  const [panel, setPanel] = useState<Panel | null>(null);
-  const [help, setHelp] = useState(false);
-  const [extras, setExtras] = useState<PlaybackExtras | null>(null);
-  const [gainDb, setGainDb] = useState(0);
-  const [downmix, setDownmix] = useState(false);
-  /** Source switching: where the new source starts. */
-  const [switchAt, setSwitchAt] = useState<number | null>(null);
-  const choosingNext = panel !== null;
+  const [choosingNext, setChoosingNext] = useState(false);
+  const [playerSettings, setPlayerSettings] = useState<PlayerSettings | null>(null);
+  const [chaptersOpen, setChaptersOpen] = useState(false);
+  const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [partyOpen, setPartyOpen] = useState(false);
+  const [submitOpen, setSubmitOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [seekHint, setSeekHint] = useState<string | null>(null);
+  const seekHintTimer = useRef(0);
+  const wheelDelta = useRef(0);
+  const clickTimer = useRef(0);
+  useNativeVideoRect(rootRef, visible || choosingNext, pip);
+  // Another episode started: its panel is gone.
+  useEffect(() => { setChoosingNext(false); setChaptersOpen(false); setSourcesOpen(false); }, [episode]);
 
+  // Player settings are read once per session: hold-to-speed, chapters and next-episode autoplay.
   useEffect(() => {
-    api.settingsGet().then((v) => {
-      setExtras(v.settings.playback);
-      setGainDb(v.settings.playback.audioGainDb);
-      setDownmix(v.settings.playback.downmix);
-    }, () => {});
+    let cancelled = false;
+    api.settingsGet().then((view) => !cancelled && setPlayerSettings(view.settings.player), () => {});
+    return () => { cancelled = true; };
   }, []);
 
-  // Another episode or source started: its panel is gone.
+  // Discord presence follows the active playback (the original's PresenceSnapshot.Player).
   useEffect(() => {
-    setPanel(null);
-  }, [episode, snapshot?.session]);
+    if (!session) {
+      void api.discordActivity(null);
+      return;
+    }
+    const paused = snapshot?.paused ?? false;
+    const episode = session.episode ? episodeTitle(session.episode.video) : null;
+    void api.discordActivity({
+      title: session.title,
+      state: episode ? `${episode}${paused ? ` · ${t("Pausado")}` : ""}` : (paused ? t("Pausado") : null),
+      poster: session.episode?.meta.poster ?? null,
+      playing: !paused,
+      positionMs: snapshot ? Math.round(snapshot.timePos * 1000) : null,
+      durationMs: snapshot ? Math.round(snapshot.duration * 1000) : null,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.title, session?.episode?.video.id, snapshot?.paused]);
+
   const openNext = useCallback(() => {
     if (!nextAired) return;
     if (player.session && snapshot?.pictureInPicture) void api.pictureInPicture(false, "").catch(() => {});
-    setPanel({ kind: "next" });
+    setChoosingNext(true);
   }, [nextAired, player.session, snapshot?.pictureInPicture]);
-  const openSources = useCallback(() => {
-    if (!meta || live) return;
-    setSwitchAt(snapshot?.timePos ?? null);
-    setPanel({ kind: "sources" });
-    // The player's own position (the one shown may lag while paused).
-    api.playerSnapshot().then((s) => setSwitchAt(s.timePos), () => {});
-  }, [meta, live, snapshot?.timePos]);
-  const openEpisodes = useCallback(() => {
-    if (!episode) return;
-    setPanel({ kind: "episodes" });
-  }, [episode]);
-
-  useEffect(() => {
-    void api.playerRect(null);
-  }, []);
 
   const leave = useCallback(async () => {
     if (player.windowFullscreen) await player.setWindowFullscreen(false);
@@ -87,9 +231,20 @@ export function FullPlayer() {
   }, [player, session]);
 
   const toggleFullscreen = useCallback(() => {
+    // Don't leave keyboard focus stuck on the button that was clicked with the mouse.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     if (session?.returnTo && player.windowFullscreen) void leave();
     else void player.setWindowFullscreen(!player.windowFullscreen);
   }, [leave, player, session]);
+
+  const togglePip = useCallback(async () => {
+    try {
+      await api.pictureInPicture(!pip, session?.title ?? "Nuvio");
+      setPip(!pip);
+    } catch {
+      /* the player reports its own error state */
+    }
+  }, [pip, session?.title]);
 
   const poke = useCallback(() => {
     setVisible(true);
@@ -101,155 +256,134 @@ export function FullPlayer() {
     return () => window.clearTimeout(hideTimer.current);
   }, [poke]);
 
-  const togglePip = useCallback(async () => {
-    try {
-      await api.pictureInPicture(!pip, session?.title ?? "Nuvio");
-      setPip(!pip);
-    } catch {
-      /* the player reports its own error state */
-    }
-  }, [pip, session?.title]);
-
-  // ---- hold to speed up (mouse on the video, or L held)
-  const holdSpeed = extras?.holdToSpeedEnabled && !live ? extras.holdToSpeedValue : 0;
-  const held = useRef<{ speed: number } | null>(null);
-  const beginHold = useCallback(() => {
-    if (!holdSpeed || held.current) return;
-    held.current = { speed: snapshot?.speed ?? 1 };
-    void api.playerCommand({ type: "setSpeed", speed: holdSpeed });
-  }, [holdSpeed, snapshot?.speed]);
-  const endHold = useCallback(() => {
-    const h = held.current;
-    held.current = null;
-    if (h) void api.playerCommand({ type: "setSpeed", speed: h.speed });
-    return !!h;
+  /** Seek by `seconds` and show the same +/- feedback the original player shows. */
+  const seekBy = useCallback((seconds: number) => {
+    if (live || !Number.isFinite(seconds) || seconds === 0) return;
+    const amount = Math.round(seconds);
+    void api.playerCommand({ type: "seek", seconds: amount, relative: true });
+    setSeekHint(`${amount > 0 ? "⏩" : "⏪"} ${Math.abs(amount)}s`);
+    window.clearTimeout(seekHintTimer.current);
+    seekHintTimer.current = window.setTimeout(() => setSeekHint(null), 900);
+  }, [live]);
+  useEffect(() => () => {
+    window.clearTimeout(seekHintTimer.current);
+    window.clearTimeout(clickTimer.current);
   }, []);
 
-  const cycleAudio = useCallback(() => {
-    const audio = snapshot?.tracks.filter((tr) => tr.kind === "audio") ?? [];
-    if (audio.length < 2) return;
-    const at = audio.findIndex((tr) => String(tr.id) === snapshot?.aid);
-    void api.playerCommand({ type: "setAudioTrack", id: String(audio[(at + 1) % audio.length].id) });
-  }, [snapshot]);
+  // Mouse wheel over the picture seeks (up = forward, like mpv's default bindings); over a
+  // menu or the controls it keeps its normal scrolling.
+  useEffect(() => {
+    const root = rootRef.current;
+    if (!root) return;
+    const onWheel = (event: WheelEvent) => {
+      if (live || event.deltaY === 0) return;
+      const target = event.target as HTMLElement | null;
+      if (target?.closest(".controls, .full-player-top, .chapters-panel, .next-panel, .pc-enhance-menu, .modal-backdrop, .sources-overlay")) return;
+      event.preventDefault();
+      poke();
+      wheelDelta.current += event.deltaY;
+      const notches = Math.trunc(wheelDelta.current / 100);
+      if (notches === 0) return;
+      wheelDelta.current -= notches * 100;
+      seekBy(Math.max(-60, Math.min(60, -notches * 10)));
+    };
+    root.addEventListener("wheel", onWheel, { passive: false });
+    return () => root.removeEventListener("wheel", onWheel);
+  }, [live, poke, seekBy]);
+
+  // Clicking the picture (not a control) toggles playback; a double click seeks at the sides and
+  // toggles fullscreen in the middle. The single-click action waits for the double-click window.
+  const onPlayerClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    window.clearTimeout(clickTimer.current);
+    clickTimer.current = window.setTimeout(() => {
+      poke();
+      void api.playerCommand({ type: "togglePause" });
+    }, 220);
+  };
+  const onPlayerDoubleClick = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    window.clearTimeout(clickTimer.current);
+    poke();
+    const side = event.clientX / window.innerWidth;
+    if (side < 0.3) seekBy(-10);
+    else if (side > 0.7) seekBy(10);
+    else toggleFullscreen();
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).tagName === "INPUT" || (e.target as HTMLElement).tagName === "SELECT") return;
-      if (help) {
-        if (e.key === "Escape" || e.key === "?") setHelp(false);
-        return;
-      }
+      const target = e.target as HTMLElement | null;
+      if (target?.tagName === "INPUT" || target?.tagName === "SELECT" || target?.tagName === "TEXTAREA" || target?.isContentEditable) return;
       if (choosingNext) {
-        if (e.key === "Escape") setPanel(null);
+        if (e.key === "Escape") setChoosingNext(false);
         return;
       }
+      // Space/Enter on a focused control belongs to that control, not to play/pause.
+      const focused = document.activeElement as HTMLElement | null;
+      const onControl = !!focused &&
+        (focused.tagName === "BUTTON" || focused.tagName === "A" || !!focused.closest(".controls, .full-player-top"));
+      if (onControl && (e.key === " " || e.key === "Enter")) return;
+      const click = (selector: string) => document.querySelector<HTMLElement>(selector)?.click();
       poke();
-      const seek = (seconds: number) => !live && void api.playerCommand({ type: "seek", seconds, relative: true });
-      const duration = snapshot?.duration ?? 0;
-      if (/^[0-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !live && duration > 0) {
-        void api.playerCommand({ type: "seek", seconds: (Number(e.key) / 10) * duration, relative: false });
-        return;
-      }
       switch (e.key) {
-        case " ": case "k": case "K": e.preventDefault(); void api.playerCommand({ type: "togglePause" }); break;
-        case "ArrowLeft": case "j": case "J": seek(e.shiftKey ? -30 : -10); break;
-        case "ArrowRight": seek(e.shiftKey ? 30 : 10); break;
-        case "l": case "L":
-          // Held: faster while held; a single press seeks.
-          if (e.repeat) beginHold();
-          break;
-        case "Home": if (!live) void api.playerCommand({ type: "seek", seconds: 0, relative: false }); break;
+        // The original desktop player: Space/Enter play-pause, arrows seek (10 s) and change the
+        // volume (5 %); M mute, F/F11 full screen, N next episode, Esc back.
+        case " ": case "Enter": case "k": e.preventDefault(); void api.playerCommand({ type: "togglePause" }); break;
+        case "ArrowLeft": case "j": case "J": e.preventDefault(); seekBy(e.shiftKey ? -30 : -10); break;
+        case "ArrowRight": e.preventDefault(); seekBy(e.shiftKey ? 30 : 10); break;
         case ",": if (!live) { void api.playerCommand({ type: "setPaused", paused: true }); void api.playerCommand({ type: "frameStep", back: true }); } break;
         case ".": if (!live) { void api.playerCommand({ type: "setPaused", paused: true }); void api.playerCommand({ type: "frameStep", back: false }); } break;
         case "<": case ">": {
           if (live) break;
           const now = snapshot?.speed ?? 1;
           const at = SPEEDS.findIndex((v) => Math.abs(v - now) < 0.01);
-          const nextSpeed = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, (at < 0 ? 3 : at) + (e.key === ">" ? 1 : -1)))];
-          void api.playerCommand({ type: "setSpeed", speed: nextSpeed });
+          const next = SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, (at < 0 ? 3 : at) + (e.key === ">" ? 1 : -1)))];
+          void api.playerCommand({ type: "setSpeed", speed: next });
           break;
         }
         case "ArrowUp": e.preventDefault(); void api.playerCommand({ type: "setVolume", volume: Math.min(200, (snapshot?.volume ?? 100) + 5) }); break;
         case "ArrowDown": e.preventDefault(); void api.playerCommand({ type: "setVolume", volume: Math.max(0, (snapshot?.volume ?? 100) - 5) }); break;
-        case "m": case "M": void api.playerCommand({ type: "setMute", mute: !snapshot?.mute }); break;
-        case "c": case "C": void api.playerCommand({ type: "setSubtitleVisible", visible: !(snapshot?.subVisible ?? true) }); break;
-        case "a": case "A": cycleAudio(); break;
-        case "f": case "F": toggleFullscreen(); break;
-        case "p": case "P": void togglePip(); break;
-        case "n": case "N": openNext(); break;
-        case "e": case "E": openEpisodes(); break;
-        case "o": case "O": openSources(); break;
-        case "?": setHelp(true); break;
-        case "Escape": void leave(); break;
+        case "m": void api.playerCommand({ type: "setMute", mute: !snapshot?.mute }); break;
+        case "f": case "F11": e.preventDefault(); toggleFullscreen(); break;
+        case "n": openNext(); break;
+        case "s": click('[data-testid="subtitle-button"]'); break;
+        case "c": if (snapshot && snapshot.chapters.length > 0) setChaptersOpen((open) => !open); break;
+        case "e": setSourcesOpen((open) => !open); break;
+        case "p": void togglePip(); break;
+        case "Escape":
+          // Escape closes the panel in front of the video first, then the player.
+          if (submitOpen) { setSubmitOpen(false); break; }
+          if (partyOpen) { setPartyOpen(false); break; }
+          if (chaptersOpen) { setChaptersOpen(false); break; }
+          if (sourcesOpen) { setSourcesOpen(false); break; }
+          if (choosingNext) { setChoosingNext(false); break; }
+          void leave();
+          break;
+        default:
+          // 1–9 jump to that tenth of the video (0 and 1 both go to the start), as the desktop app.
+          if (/^[0-9]$/.test(e.key) && !live && (snapshot?.duration ?? 0) > 0) {
+            e.preventDefault();
+            void api.playerCommand({ type: "seek", seconds: (Number(e.key) / 10) * (snapshot?.duration ?? 0), relative: false });
+          }
+          break;
       }
     };
-    const onKeyUp = (e: KeyboardEvent) => {
-      if (e.key !== "l" && e.key !== "L") return;
-      // A held L ends its speed-up; a short press is a 10 s jump.
-      if (!endHold() && !choosingNext && !help) void api.playerCommand({ type: "seek", seconds: 10, relative: true });
-    };
     window.addEventListener("keydown", onKey);
-    window.addEventListener("keyup", onKeyUp);
-    return () => {
-      window.removeEventListener("keydown", onKey);
-      window.removeEventListener("keyup", onKeyUp);
-    };
-  }, [beginHold, choosingNext, cycleAudio, endHold, help, leave, live, openEpisodes, openNext, openSources, poke, snapshot, toggleFullscreen, togglePip]);
-
-  // ---- mouse on the video: click = pause, double click = full screen, hold = faster, wheel = volume
-  const press = useRef<{ timer: number; clickTimer: number } | null>(null);
-  const clickTimer = useRef(0);
-  const onVideoDown = (e: React.PointerEvent) => {
-    if (e.button !== 0) return;
-    const timer = window.setTimeout(beginHold, 400);
-    press.current = { timer, clickTimer: 0 };
-  };
-  const onVideoUp = (e: React.PointerEvent) => {
-    if (e.button !== 0 || !press.current) return;
-    window.clearTimeout(press.current.timer);
-    press.current = null;
-    if (endHold()) return;
-    if (clickTimer.current) {
-      // Second click: full screen (the first one's pause is cancelled).
-      window.clearTimeout(clickTimer.current);
-      clickTimer.current = 0;
-      toggleFullscreen();
-      return;
-    }
-    clickTimer.current = window.setTimeout(() => {
-      clickTimer.current = 0;
-      void api.playerCommand({ type: "togglePause" });
-    }, 230);
-  };
-  const onWheel = (e: React.WheelEvent) => {
-    poke();
-    const step = e.deltaY < 0 ? 5 : -5;
-    void api.playerCommand({ type: "setVolume", volume: Math.max(0, Math.min(200, (snapshot?.volume ?? 100) + step)) });
-  };
+    return () => window.removeEventListener("keydown", onKey);
+  }, [chaptersOpen, choosingNext, episode, leave, live, openNext, partyOpen, poke, seekBy, snapshot, sourcesOpen, submitOpen, toggleFullscreen, togglePip]);
 
   // Also changed from the PiP window itself, or by closing it.
   useEffect(() => listen<boolean>("player-pip", setPip), []);
 
-  const applyGain = (db: number) => {
-    setGainDb(db);
-    void api.playerCommand({ type: "setAudioGain", db });
-  };
-  const applyDownmix = (stereo: boolean) => {
-    setDownmix(stereo);
-    void api.playerCommand({ type: "setDownmix", stereo });
-  };
-
-  const panelMeta = meta;
-  const tabs = episode && panel && panel.kind !== "next" ? (
-    <div className="player-panel-tabs">
-      <button className={`chip ${panel.kind === "sources" ? "active" : ""}`} onClick={openSources}>{t("Fontes")}</button>
-      <button className={`chip ${panel.kind !== "sources" ? "active" : ""}`} onClick={openEpisodes}>{t("Episódios")}</button>
-    </div>
-  ) : null;
-
   return (
-    <div className={`full-player ${visible || choosingNext ? "" : "chrome-hidden"}`} onMouseMove={poke}>
-      <div className="player-hit" onPointerDown={onVideoDown} onPointerUp={onVideoUp} onPointerLeave={() => { if (press.current) { window.clearTimeout(press.current.timer); press.current = null; endHold(); } }} onWheel={onWheel} data-testid="player-hit" />
+    <div
+      ref={rootRef}
+      className={`full-player ${visible || choosingNext ? "" : "chrome-hidden"}`}
+      onMouseMove={poke}
+      onClick={onPlayerClick}
+      onDoubleClick={onPlayerDoubleClick}
+    >
       <div className="full-player-top">
         <button className="back" onClick={() => void leave()} aria-label={t("Voltar")}>←</button>
         <div>
@@ -257,8 +391,20 @@ export function FullPlayer() {
           {session?.subtitle && <div className="muted">{session.subtitle}</div>}
         </div>
         <P2pStats />
-        <span className="spacer" />
-        <button className="icon-btn player-help-btn" aria-label={t("Atalhos do player")} title={t("Atalhos do player (?)")} onClick={() => setHelp(true)}>?</button>
+        {snapshot && playerSettings?.introSubmitEnabled && session?.episode && (
+          <button className="chip" data-testid="submit-intro-open" aria-label={t("Enviar tempo à IntroDB")} onClick={() => setSubmitOpen(true)}>{t("Enviar tempo")}</button>
+        )}
+        <button className="chip" data-testid="party-button" onClick={() => setPartyOpen((v) => !v)} aria-label={t("Watch Party")}>{t("Watch Party")}</button>
+        {partyOpen && (
+          <PartyPanel
+            status={player.party.status}
+            room={player.party.room}
+            onJoin={(room) => player.party.join(room)}
+            onLeave={() => player.party.leave()}
+            configured={player.party.configured}
+            t={t}
+          />
+        )}
       </div>
       {pip && (
         <div className="pip-placeholder" data-testid="pip-placeholder">
@@ -267,21 +413,20 @@ export function FullPlayer() {
         </div>
       )}
       <EnhanceNotice key={`notice-${snapshot?.session}`} snapshot={snapshot} />
-      {meta && !live && extras?.showParentalGuide !== false && (
-        <ContentWarnings key={`warnings-${snapshot?.session}`} id={meta.id} started={!!snapshot?.loaded} />
+      {playerSettings?.showParentalGuide && session?.episode && (
+        <ContentWarnings key={`warnings-${session.episode.video.id}`} id={session.episode.meta.id} />
       )}
+      {seekHint && <div className="player-seek-hint" role="status" aria-live="polite">{seekHint}</div>}
       <PlayerControls
         snapshot={snapshot}
         live={live}
         fullscreen={player.windowFullscreen}
         onToggleFullscreen={toggleFullscreen}
         onPictureInPicture={() => void togglePip()}
-        onDownload={session?.download ? () => void startDownload(session.download!) : undefined}
         subtitles={snapshot ? <SubtitleMenu key={`subtitles-${snapshot.session}`} snapshot={snapshot} /> : undefined}
-        audio={snapshot && !live ? <AudioMenu snapshot={snapshot} gainDb={gainDb} onGain={applyGain} downmix={downmix} onDownmix={applyDownmix} /> : undefined}
-        onSources={meta && !live ? openSources : undefined}
-        onEpisodes={episode ? openEpisodes : undefined}
-        holdSpeed={holdSpeed}
+        holdSpeed={{ enabled: playerSettings?.holdToSpeedEnabled ?? true, value: playerSettings?.holdToSpeedValue ?? 2 }}
+        onChapters={snapshot && snapshot.chapters.length > 0 ? () => setChaptersOpen(true) : undefined}
+        onSources={() => setSourcesOpen(true)}
         next={
           next
             ? {
@@ -297,57 +442,57 @@ export function FullPlayer() {
           key={`moments-${snapshot.session}`}
           snapshot={snapshot}
           moments={moments}
+          canSubmit={playerSettings?.introSubmitEnabled ?? false}
           next={next}
           covered={choosingNext}
           chromeVisible={visible}
           onNext={openNext}
         />
       )}
-      {panel?.kind === "next" && episode && next && (
-        <NextEpisodePanel key={next.id} context={episode} next={next} finished={() => reachedNextEpisode(snapshot, moments)} onClose={() => setPanel(null)} />
-      )}
-      {panel?.kind === "sources" && panelMeta && (
-        <NextEpisodePanel
-          key={`switch-${episode?.video.id ?? panelMeta.id}`}
-          context={{ meta: panelMeta }}
-          next={episode?.video ?? null}
-          mode="switch"
-          resumeFrom={switchAt}
-          finished={() => false}
-          onClose={() => setPanel(null)}
-          top={tabs}
-        />
-      )}
-      {panel?.kind === "episode" && episode && (
-        <NextEpisodePanel
-          key={`episode-${panel.video.id}`}
+      {sourcesOpen && episode && (
+        <InPlayerSources
           context={episode}
-          next={panel.video}
-          mode="episode"
-          finished={() => reachedNextEpisode(snapshot, moments)}
-          onClose={() => setPanel(null)}
-          top={tabs}
+          onClose={() => setSourcesOpen(false)}
+          onPickEpisode={(chosen: MetaVideo) => {
+            void (async () => {
+              const groups = await api.streams(episode.meta.contentType, chosen.id);
+              const stream = groups.flatMap((group) => group.streams)
+                .find((candidate) => ["direct", "torrent", "debrid", "youTube"].includes(candidate.kind));
+              if (!stream) return;
+              await player.play(() => api.playStream(stream.key, null, playbackItem(episode.meta, chosen)), {
+                title: episode.meta.name,
+                subtitle: episodeTitle(chosen),
+                view: "full",
+                returnTo: null,
+                episode: { meta: episode.meta, video: chosen },
+                torrent: stream.kind === "torrent" && !stream.debridPlayable,
+              });
+            })();
+          }}
         />
       )}
-      {panel?.kind === "episodes" && episode && (
-        <div className="next-panel-layer" data-testid="episodes-panel">
-          <button className="next-panel-outside" aria-label={t("Fechar")} tabIndex={-1} onClick={() => setPanel(null)} />
-          <aside className="next-panel" aria-label={t("Episódios")}>
-            {tabs}
-            <header className="sources-header">
-              <div>
-                <h2>{t("Episódios")}</h2>
-                <div className="muted small">{episode.meta.name}</div>
-              </div>
-              <button className="icon-btn" aria-label={t("Fechar")} onClick={() => setPanel(null)}>✕</button>
-            </header>
-            <div className="sources-body">
-              <EpisodePicker meta={episode.meta} current={episode.video} onPick={(video) => (video.id === episode.video.id ? openSources() : setPanel({ kind: "episode", video }))} />
-            </div>
-          </aside>
-        </div>
+      {chaptersOpen && snapshot && snapshot.chapters.length > 0 && (
+        <ChaptersPanel chapters={snapshot.chapters} onClose={() => setChaptersOpen(false)} />
       )}
-      {help && <ShortcutsHelp onClose={() => setHelp(false)} />}
+      {choosingNext && episode && next && (
+        <NextEpisodePanel
+          key={next.id}
+          context={episode}
+          next={next}
+          finished={() => reachedNextEpisode(snapshot, moments)}
+          onClose={() => setChoosingNext(false)}
+          autoPlay={playerSettings}
+        />
+      )}
+      {submitOpen && snapshot && (
+        <SubmitIntroDialog
+          session={snapshot.session}
+          position={snapshot.timePos}
+          duration={snapshot.duration}
+          onClose={() => setSubmitOpen(false)}
+          onSubmitted={() => setSubmitOpen(false)}
+        />
+      )}
     </div>
   );
 }

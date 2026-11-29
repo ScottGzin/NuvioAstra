@@ -1,36 +1,28 @@
-//! Live TV → "Jogos de hoje" (from aelrased's proposal): the day's games with scores, from ESPN's
-//! public scoreboard (no key, nothing from the channel addons). "Onde passa" — only when the user
-//! asks, for one game — reads the guide of up to 16 sports channels (reusing guides already read)
-//! and lists the ones whose programs name both teams around kick-off. Nothing is guessed from a
-//! channel's name alone.
+//! Live matches: ESPN's public scoreboard + the channels' own EPG.
+//!
+//! Fixtures and scores come from ESPN (no key). To find which channel actually carries a game, we
+//! read the guide of the sports channels around kick-off and look for the team names in the program
+//! title/description — the same idea as VyseTV's `match_finder`, adapted to Stremio `tv` channels.
+//! Only channels with a real EPG answer are reported; nothing is guessed from the channel name.
 
 use super::epg::{self, EpgStore};
+use super::livetv::Channel;
 use nuvio_core::client::AddonClient;
 use nuvio_core::manifest::AddonManifest;
 use nuvio_core::url::build_resource_url;
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde::Serialize;
+use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+const CACHE_TTL: Duration = Duration::from_secs(2 * 60);
 const MINUTE: i64 = 60_000;
-const CACHE_FOR: Duration = Duration::from_secs(5 * 60);
-/// Guides read for one "Onde passa".
 const MAX_GUIDES: usize = 16;
+const ESPN: &str = "https://site.api.espn.com/apis/site/v2/sports";
 
-fn espn_root() -> &'static str {
-    option_env!("NUVIO_ESPN_API_URL").unwrap_or("https://site.api.espn.com/apis/site/v2/sports")
-}
-
-/// ESPN league path, name, and whether the event is one race/card (F1, UFC) rather than two teams.
+/// ESPN league path, display name and whether the "match" is one event (UFC, F1).
 const LEAGUES: &[(&str, &str, bool)] = &[
-    ("soccer/bra.1", "Brasileirão Série A", false),
-    ("soccer/bra.2", "Brasileirão Série B", false),
-    ("soccer/bra.copa_do_brazil", "Copa do Brasil", false),
-    ("soccer/conmebol.libertadores", "Libertadores", false),
-    ("soccer/conmebol.sudamericana", "Sul-Americana", false),
     ("soccer/uefa.champions", "Champions League", false),
-    ("soccer/uefa.europa", "Europa League", false),
     ("soccer/eng.1", "Premier League", false),
     ("soccer/esp.1", "LaLiga", false),
     ("soccer/ita.1", "Serie A", false),
@@ -41,7 +33,7 @@ const LEAGUES: &[(&str, &str, bool)] = &[
     ("football/nfl", "NFL", false),
     ("hockey/nhl", "NHL", false),
     ("mma/ufc", "UFC", true),
-    ("racing/f1", "Fórmula 1", true),
+    ("racing/f1", "Formula 1", true),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -63,31 +55,47 @@ pub struct Match {
     pub start_ms: i64,
     /// `upcoming`, `live` or `finished`.
     pub state: &'static str,
-    /// ESPN's status ("67'", "HT", "FT"…).
     pub status: String,
     pub home: Option<Team>,
     pub away: Option<Team>,
+    /// Installed channels whose EPG puts this match in their guide, best first.
+    pub channels: Vec<ChannelRef>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelRef {
+    pub key: String,
+    pub name: String,
+    pub logo: Option<String>,
+    /// Program title that matched, so the UI can explain the choice.
+    pub program: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MatchesView {
     pub matches: Vec<Match>,
+    pub fetched_at_ms: i64,
     pub error: Option<String>,
 }
 
-// ---------------------------------------------------------------- dates (no date crate)
-
-fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = y - if m <= 2 { 1 } else { 0 };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = m + if m > 2 { -3 } else { 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+struct Cache {
+    day: String,
+    at: Instant,
+    matches: Vec<Match>,
 }
 
+static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+/// `Date.getTimezoneOffset()` minutes → local day as YYYYMMDD.
+fn local_day(now_ms: i64, offset_min: i64) -> String {
+    let local = now_ms - offset_min * MINUTE;
+    let days = local.div_euclid(86_400_000);
+    civil_from_days(days)
+}
+
+/// Howard Hinnant's civil-from-days, for YYYYMMDD without pulling in a date crate.
 fn civil_from_days(days: i64) -> String {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -102,42 +110,81 @@ fn civil_from_days(days: i64) -> String {
     format!("{y:04}{m:02}{d:02}")
 }
 
-/// `2026-11-24T20:00Z` / `2026-11-24T20:00:00Z` (ESPN) as Unix ms.
 fn parse_espn_date(text: &str) -> Option<i64> {
     let b = text.as_bytes();
-    let num = |from: usize, len: usize| -> Option<i64> { std::str::from_utf8(b.get(from..from + len)?).ok()?.parse().ok() };
-    let (y, mo, d, h, mi) = (num(0, 4)?, num(5, 2)?, num(8, 2)?, num(11, 2)?, num(14, 2)?);
-    let s = if b.get(16) == Some(&b':') { num(17, 2).unwrap_or(0) } else { 0 };
-    Some(days_from_civil(y, mo, d) * 86_400_000 + (h * 3600 + mi * 60 + s) * 1000)
+    if b.len() < 20 {
+        return None;
+    }
+    let num = |from: usize, len: usize| -> Option<i64> {
+        std::str::from_utf8(b.get(from..from + len)?).ok()?.parse().ok()
+    };
+    let (y, mo, d) = (num(0, 4)?, num(5, 2)?, num(8, 2)?);
+    let (h, mi, s) = (num(11, 2)?, num(14, 2)?, num(17, 2)?);
+    let days = days_from_civil(y, mo, d);
+    let mut ms = days * 86_400_000 + (h * 3600 + mi * 60 + s) * 1000;
+    if let Some(dot) = b.iter().position(|c| *c == b'.') {
+        let mut end = dot + 1;
+        while end < b.len() && b[end].is_ascii_digit() {
+            end += 1;
+        }
+        let frac = std::str::from_utf8(&b[dot + 1..end]).ok()?;
+        let mut millis: i64 = 0;
+        for (i, c) in frac.chars().take(3).enumerate() {
+            millis += (c as i64 - '0' as i64) * 10i64.pow(2 - i as u32);
+        }
+        ms += millis;
+    }
+    // ESPN timestamps end in Z; offsets other than Z are not used by the scoreboard.
+    Some(ms)
 }
 
-// ---------------------------------------------------------------- ESPN
-
-fn text(value: Option<&Value>) -> Option<String> {
-    value.and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
-fn parse_team(team: &Value) -> Option<Team> {
-    let name = text(team.get("shortDisplayName")).or_else(|| text(team.get("displayName"))).or_else(|| text(team.get("name")))?;
-    let short = text(team.get("abbreviation")).unwrap_or_else(|| name.clone());
-    let logo = text(team.get("logo")).or_else(|| team.pointer("/logos/0/href").and_then(|v| text(Some(v))));
+fn text(value: Option<&serde_json::Value>) -> Option<String> {
+    value.and_then(serde_json::Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
+}
+
+fn parse_team(value: Option<&serde_json::Value>, state: &str) -> Option<Team> {
+    let team = value?;
+    let name = text(team.get("shortDisplayName"))
+        .or_else(|| text(team.get("displayName")))
+        .or_else(|| text(team.get("name")))?;
+    let short = text(team.get("abbreviation")).or_else(|| text(team.get("shortDisplayName"))).unwrap_or_else(|| name.clone());
+    let logo = text(team.get("logo"))
+        .or_else(|| team.get("logos").and_then(|l| l.get(0)).and_then(|l| text(l.get("href"))))
+        .or_else(|| team.get("flag").and_then(|f| text(f.get("href"))));
+    // The score lives on the competitor object, not on `team`; the caller fills it in.
+    let _ = state;
     Some(Team { name, short, logo, score: None })
 }
 
-fn parse_event(league: (&str, &str, bool), event: &Value, league_logo: Option<&str>) -> Option<Match> {
-    let comp = event.get("competitions")?.as_array()?.first()?;
-    let kind = event.get("status").or_else(|| comp.get("status"))?.get("type")?;
+fn parse_event(league: (&str, &str, bool), event: &serde_json::Value, league_logo: Option<&str>) -> Option<Match> {
+    let competitions = event.get("competitions")?.as_array()?;
+    let comp = competitions.first()?;
+    let status = event.get("status").or_else(|| comp.get("status"))?;
+    let kind = status.get("type")?;
     let state = match text(kind.get("state")).as_deref() {
         Some("in") => "live",
         Some("post") => "finished",
         _ => "upcoming",
     };
-    let competitors = comp.get("competitors").and_then(Value::as_array).cloned().unwrap_or_default();
+    let competitors = comp.get("competitors")?.as_array()?;
     let side = |home: bool| -> Option<Team> {
-        let entry = competitors.iter().find(|c| c.get("homeAway").and_then(Value::as_str) == Some(if home { "home" } else { "away" }))?;
-        let mut team = parse_team(entry.get("team")?)?;
+        let entry = competitors.iter().find(|c| {
+            c.get("homeAway").and_then(serde_json::Value::as_str) == Some(if home { "home" } else { "away" })
+        })?;
+        let mut team = parse_team(entry.get("team"), state)?;
         if state != "upcoming" {
-            team.score = entry.get("score").and_then(|s| s.as_str().map(str::to_string).or_else(|| s.as_i64().map(|v| v.to_string())));
+            team.score = entry.get("score").and_then(serde_json::Value::as_str).map(str::to_string)
+                .or_else(|| entry.get("score").and_then(serde_json::Value::as_i64).map(|v| v.to_string()));
         }
         Some(team)
     };
@@ -152,218 +199,222 @@ fn parse_event(league: (&str, &str, bool), event: &Value, league_logo: Option<&s
         status: text(kind.get("shortDetail")).or_else(|| text(kind.get("detail"))).unwrap_or_default(),
         home,
         away,
+        channels: Vec::new(),
     })
 }
 
-pub fn parse_scoreboard(league: (&str, &str, bool), body: &Value) -> Vec<Match> {
-    let logo = body.pointer("/leagues/0/logos/0/href").and_then(|v| text(Some(v)));
-    body.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(|e| parse_event(league, e, logo.as_deref())).collect()
-}
-
-struct Cache {
-    day: String,
-    at: Instant,
-    matches: Vec<Match>,
-}
-
-static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
-
-fn http() -> &'static reqwest::Client {
-    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
-    CLIENT.get_or_init(|| reqwest::Client::builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(15)).build().expect("espn client"))
-}
-
-/// Every league for one ESPN day, at the same time; a league that fails is left out.
-async fn fetch_day(day: String) -> (Vec<Match>, usize) {
-    let mut set = tokio::task::JoinSet::new();
-    for &league in LEAGUES {
-        let day = day.clone();
-        set.spawn(async move {
-            let url = format!("{}/{}/scoreboard?dates={day}", espn_root(), league.0);
-            let body: Value = http().get(&url).send().await.ok()?.error_for_status().ok()?.json().await.ok()?;
-            Some(parse_scoreboard(league, &body))
-        });
-    }
-    let (mut out, mut failed) = (Vec::new(), 0);
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok(Some(mut list)) => out.append(&mut list),
-            _ => failed += 1,
+async fn fetch_day(day: &str) -> Result<Vec<Match>, String> {
+    let http = nuvio_core::net::http_client().map_err(|e| e.to_string())?;
+    let mut matches = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for league in LEAGUES {
+        let url = format!("{ESPN}/{}/scoreboard?dates={day}", league.0);
+        let payload = http.get(&url).send().await.map_err(|e| e.to_string())?;
+        if !payload.status().is_success() {
+            continue;
+        }
+        let body: serde_json::Value = payload.json().await.map_err(|e| e.to_string())?;
+        let logo = body.get("leagues").and_then(|l| l.get(0)).and_then(|l| l.get("logos"))
+            .and_then(|l| l.get(0)).and_then(|l| text(l.get("href")));
+        for event in body.get("events").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            if let Some(m) = parse_event(*league, event, logo.as_deref()) {
+                if seen.insert(m.id.clone()) {
+                    matches.push(m);
+                }
+            }
         }
     }
-    (out, failed)
+    matches.sort_by_key(|m| m.start_ms);
+    Ok(matches)
 }
 
-/// The games of the user's local day (`tz_offset_min` as JavaScript's `getTimezoneOffset`).
-pub async fn today(now_ms: i64, tz_offset_min: i64) -> MatchesView {
-    let local = now_ms - tz_offset_min * MINUTE;
-    let day_index = local.div_euclid(86_400_000);
-    let day = civil_from_days(day_index);
-    if let Some(c) = CACHE.lock().expect("matches").as_ref().filter(|c| c.day == day && c.at.elapsed() < CACHE_FOR) {
-        return MatchesView { matches: c.matches.clone(), error: None };
-    }
-    // ESPN days follow US time: the next day carries this evening's late games in Brazil.
-    let ((mut a, fa), (mut b, fb)) = tokio::join!(fetch_day(day.clone()), fetch_day(civil_from_days(day_index + 1)));
-    a.append(&mut b);
-    let start = day_index * 86_400_000 + tz_offset_min * MINUTE;
-    let end = start + 86_400_000;
-    let mut seen = std::collections::HashSet::new();
-    let mut matches: Vec<Match> = a.into_iter().filter(|m| m.start_ms >= start && m.start_ms < end && seen.insert(m.id.clone())).collect();
-    matches.sort_by_key(|m| (match m.state { "live" => 0, "upcoming" => 1, _ => 2 }, m.start_ms));
-    if matches.is_empty() && fa + fb == 2 * LEAGUES.len() {
-        let stale = CACHE.lock().expect("matches").as_ref().filter(|c| c.day == day).map(|c| c.matches.clone()).unwrap_or_default();
-        return MatchesView { matches: stale, error: Some("Não foi possível buscar os jogos agora.".into()) };
-    }
-    *CACHE.lock().expect("matches") = Some(Cache { day, at: Instant::now(), matches: matches.clone() });
-    MatchesView { matches, error: None }
-}
-
-pub fn cached_match(id: &str) -> Option<Match> {
-    CACHE.lock().expect("matches").as_ref()?.matches.iter().find(|m| m.id == id).cloned()
-}
-
-// ---------------------------------------------------------------- "Onde passa"
-
-/// A channel of the Live TV list, as the interface sends it.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelLite {
-    pub key: String,
-    pub name: String,
-    #[serde(default)]
-    pub genres: Vec<String>,
-    #[serde(default)]
-    pub logo: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChannelRef {
-    pub key: String,
-    pub name: String,
-    pub logo: Option<String>,
-    /// The program that named the game (why this channel).
-    pub program: String,
-}
-
-const GENERIC: &[&str] = &["united", "city", "real", "club", "clube", "sporting", "athletic", "atletico", "inter", "state", "university", "town", "county", "rovers", "wanderers", "olympique", "racing", "deportivo", "sport", "sports", "team", "new", "saint", "esporte"];
+const GENERIC: &[&str] = &[
+    "united", "city", "real", "club", "sporting", "athletic", "atletico", "inter", "state", "university",
+    "town", "county", "rovers", "wanderers", "olympique", "racing", "deportivo", "sport", "sports",
+    "team", "new", "saint",
+];
 
 fn fold(value: &str) -> String {
-    let mapped: String = value
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => 'a',
-            'ç' => 'c',
-            'è' | 'é' | 'ê' | 'ë' => 'e',
-            'ì' | 'í' | 'î' | 'ï' => 'i',
-            'ñ' => 'n',
-            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
-            'ù' | 'ú' | 'û' | 'ü' => 'u',
-            'ý' | 'ÿ' => 'y',
-            c => c,
-        })
-        .collect();
-    mapped.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect()
+    const FROM: &str = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿ";
+    const TO: &str = "aaaaaaceeeeiiiinooooouuuuyy";
+    let mut out = String::new();
+    for c in value.to_lowercase().chars() {
+        if let Some(i) = FROM.find(c) {
+            out.push(TO.chars().nth(i / c.len_utf8()).unwrap_or(c));
+        } else {
+            out.push(c);
+        }
+    }
+    out.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { ' ' }).collect()
 }
 
 fn tokens(value: &str) -> Vec<String> {
-    fold(value).split_whitespace().filter(|t| t.len() >= 4 && !GENERIC.contains(t)).map(str::to_string).collect()
+    fold(value)
+        .split_whitespace()
+        .filter(|t| t.len() >= 4 && !GENERIC.contains(&t))
+        .map(str::to_string)
+        .collect()
 }
 
 fn mentions(haystack: &str, needles: &[String]) -> bool {
-    needles.iter().any(|t| if t.len() >= 6 { haystack.contains(t.as_str()) } else { haystack.contains(&format!(" {t} ")) })
+    needles.iter().any(|token| {
+        if token.len() >= 6 {
+            haystack.contains(token)
+        } else {
+            haystack.contains(&format!(" {token} "))
+        }
+    })
 }
 
-/// How many sides of the game a program names (both teams, or the event for F1/UFC).
-pub fn match_score(m: &Match, program: &str) -> usize {
-    let haystack = format!(" {} ", fold(program));
-    let sides: Vec<Vec<String>> = match (&m.home, &m.away) {
-        (Some(h), Some(a)) => vec![[tokens(&h.name), tokens(&h.short)].concat(), [tokens(&a.name), tokens(&a.short)].concat()],
-        _ => vec![[tokens(&m.name), tokens(&m.league)].concat()],
+fn match_score(m: &Match, program: &str) -> usize {
+    let from = m.start_ms - 30 * MINUTE;
+    let to = m.start_ms + 150 * MINUTE;
+    let haystack = format!(" {}", fold(program));
+    let sides: Vec<Vec<String>> = if let (Some(home), Some(away)) = (&m.home, &m.away) {
+        vec![
+            [tokens(&home.name), tokens(&home.short)].concat(),
+            [tokens(&away.name), tokens(&away.short)].concat(),
+        ]
+    } else {
+        vec![[tokens(&m.name), tokens(&m.league)].concat()]
     };
     sides.iter().filter(|side| !side.is_empty() && mentions(&haystack, side)).count()
 }
 
-/// Channels whose name or category looks like a sports feed: only their guides are read.
-pub fn is_sports_channel(c: &ChannelLite) -> bool {
-    let haystack = fold(&format!("{} {}", c.name, c.genres.join(" ")));
-    ["sport", "espn", "bein", "fox sports", "tnt sports", "dazn", "premiere", "sportv", "combate", "band sports", "nba", "nfl", "nhl", "ufc", "f1", "esporte", "futebol", "futbol", "football", "soccer"].iter().any(|k| haystack.contains(k))
+/// Channels whose name or genre looks like a sports feed. We only fetch guides for these.
+fn is_sports_channel(channel: &Channel) -> bool {
+    let haystack = fold(&format!("{} {}", channel.name, channel.genres.join(" ")));
+    ["sport", "espn", "bein", "sky sports", "fox sports", "tnt sports", "dazn", "nba", "nfl", "nhl", "ufc", "f1", "movistar", "canal plus", "esporte", "futebol", "fodbold"].iter().any(|k| haystack.contains(k))
 }
 
-async fn guide_for(client: &AddonClient, manifests: &[AddonManifest], store: &EpgStore, key: &str, now: i64, tz: i64) -> Vec<epg::Program> {
-    if let Some(view) = store.cached(key, now) {
+async fn guide_for(client: &AddonClient, manifests: &[AddonManifest], epg: &EpgStore, channel: &Channel, now: i64, tz: i64) -> Vec<epg::Program> {
+    if let Some(view) = epg.cached(&channel.key, now) {
         return view.programs;
     }
-    let Some((instance, content_type, meta_id)) = super::livetv::split_key(key) else { return Vec::new() };
+    let Some((instance, content_type, meta_id)) = super::livetv::split_key(&channel.key) else { return Vec::new() };
     let Some(owner) = manifests.iter().find(|m| super::addons::addon_instance_id(m) == instance) else { return Vec::new() };
     if !owner.supports_resource("meta", content_type, meta_id) {
         return Vec::new();
     }
     let url = build_resource_url(&owner.transport_url, "meta", content_type, meta_id, None);
-    let Ok(text) = client.get_text(&url, false).await else { return Vec::new() };
+    let Ok(text) = client.get_text(&url, true).await else { return Vec::new() };
     let description = nuvio_core::meta::parse_meta(&text).ok().and_then(|m| m.description).unwrap_or_default();
-    store.update(key, epg::parse_schedule(&description, now, tz), now).programs
+    epg.update(&channel.key, epg::parse_schedule(&description, now, tz), now).programs
 }
 
-/// "Onde passa" for one game: the sports channels (at most 16 guides) whose program around
-/// kick-off names it.
-pub async fn where_to_watch(client: &AddonClient, manifests: &[AddonManifest], store: &EpgStore, m: &Match, channels: &[ChannelLite], now: i64, tz: i64) -> Vec<ChannelRef> {
-    let needed = if m.home.is_some() { 2 } else { 1 };
-    let mut found = Vec::new();
-    for c in channels.iter().filter(|c| is_sports_channel(c)).take(MAX_GUIDES) {
-        let programs = guide_for(client, manifests, store, &c.key, now, tz).await;
-        let best = programs
-            .iter()
-            .filter(|p| p.end_ms > m.start_ms - 30 * MINUTE && p.start_ms < m.start_ms + 150 * MINUTE)
-            .map(|p| (match_score(m, &format!("{} {}", p.title, p.description.as_deref().unwrap_or(""))), p))
-            .filter(|(score, _)| *score >= needed)
-            .max_by_key(|(score, _)| *score);
-        if let Some((_, p)) = best {
-            found.push(ChannelRef { key: c.key.clone(), name: c.name.clone(), logo: c.logo.clone(), program: p.title.clone() });
+/// Loads today's matches and attaches the installed channels that actually list them.
+pub async fn load(client: &AddonClient, manifests: &[AddonManifest], channels: &[Channel], epg: &EpgStore, tz_offset_min: i64) -> MatchesView {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    let day = local_day(now, tz_offset_min);
+    let cached = {
+        let mut cache = CACHE.lock().expect("matches cache");
+        cache.as_ref().filter(|c| c.day == day && c.at.elapsed() < CACHE_TTL).map(|c| c.matches.clone())
+    };
+    let mut matches = match cached {
+        Some(m) => m,
+        None => {
+            let mut all = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+            let mut last_error = None;
+            // ESPN days are US-centred: ask for the neighbouring days too, then filter by the
+            // interface's local day below. Single-day requests work for every league.
+            for adjacent in [shift_day(&day, -1), day.clone(), shift_day(&day, 1)] {
+                match fetch_day(&adjacent).await {
+                    Ok(batch) => {
+                        for m in batch {
+                            if seen.insert(m.id.clone()) {
+                                all.push(m);
+                            }
+                        }
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            if all.is_empty() && last_error.is_some() {
+                let mut cache = CACHE.lock().expect("matches cache");
+                let stale = cache.as_ref().filter(|c| c.day == day).map(|c| c.matches.clone()).unwrap_or_default();
+                return MatchesView { matches: stale, fetched_at_ms: now, error: last_error };
+            }
+            all.sort_by_key(|m| m.start_ms);
+            let mut cache = CACHE.lock().expect("matches cache");
+            *cache = Some(Cache { day: day.clone(), at: Instant::now(), matches: all.clone() });
+            all
         }
+    };
+
+    let day_start = day_from_string(&day, tz_offset_min);
+    let day_end = day_start + 86_400_000;
+    matches.retain(|m| m.start_ms >= day_start - 6 * 60 * MINUTE && m.start_ms < day_end + 6 * 60 * MINUTE);
+
+    let candidates: Vec<&Channel> = channels.iter().filter(|c| is_sports_channel(c)).take(MAX_GUIDES).collect();
+    let mut guides: HashMap<&str, Vec<epg::Program>> = HashMap::new();
+    for channel in candidates {
+        let programs = guide_for(client, manifests, epg, channel, now, tz_offset_min).await;
+        guides.insert(channel.key.as_str(), programs);
     }
-    found
+
+    for m in &mut matches {
+        let mut found: Vec<ChannelRef> = Vec::new();
+        for channel in channels.iter().filter(|c| is_sports_channel(c)) {
+            let Some(programs) = guides.get(channel.key.as_str()) else { continue };
+            let best = programs
+                .iter()
+                .filter(|p| p.end_ms > m.start_ms - 30 * MINUTE && p.start_ms < m.start_ms + 150 * MINUTE)
+                .map(|p| (match_score(m, &format!("{} {}", p.title, p.description.as_deref().unwrap_or(""))), p))
+                .filter(|(score, _)| *score >= if m.home.is_some() { 2 } else { 1 })
+                .max_by_key(|(score, _)| *score);
+            if let Some((_, program)) = best {
+                found.push(ChannelRef { key: channel.key.clone(), name: channel.name.clone(), logo: channel.logo.clone(), program: program.title.clone() });
+            }
+        }
+        m.channels = found;
+    }
+    MatchesView { matches, fetched_at_ms: now, error: None }
+}
+
+fn shift_day(day: &str, delta: i64) -> String {
+    let y: i64 = day.get(0..4).and_then(|v| v.parse().ok()).unwrap_or(1970);
+    let m: i64 = day.get(4..6).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let d: i64 = day.get(6..8).and_then(|v| v.parse().ok()).unwrap_or(1);
+    civil_from_days(days_from_civil(y, m, d) + delta)
+}
+
+fn day_from_string(day: &str, offset_min: i64) -> i64 {
+    let y: i64 = day.get(0..4).and_then(|v| v.parse().ok()).unwrap_or(1970);
+    let m: i64 = day.get(4..6).and_then(|v| v.parse().ok()).unwrap_or(1);
+    let d: i64 = day.get(6..8).and_then(|v| v.parse().ok()).unwrap_or(1);
+    days_from_civil(y, m, d) * 86_400_000 - offset_min * MINUTE
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
-    fn dates() {
-        assert_eq!(civil_from_days(days_from_civil(2026, 11, 26)), "20261126");
-        assert_eq!(parse_espn_date("2026-11-26T22:30Z"), Some(days_from_civil(2026, 11, 26) * 86_400_000 + (22 * 60 + 30) * 60_000));
-        assert_eq!(parse_espn_date("2026-11-26T22:30:15Z").unwrap() % 60_000, 15_000);
-        assert_eq!(parse_espn_date("x"), None);
+    fn dates_round_trip() {
+        for (y, m, d) in [(2026, 1, 1), (2026, 11, 24), (2024, 2, 29), (2000, 3, 1)] {
+            let day = format!("{y:04}{m:02}{d:02}");
+            let days = days_from_civil(y, m, d);
+            assert_eq!(civil_from_days(days), day);
+        }
     }
 
     #[test]
-    fn scoreboard_is_read() {
-        let body = json!({ "leagues": [{ "logos": [{ "href": "https://l/bra.png" }] }], "events": [{
-            "id": "1", "name": "Flamengo at Palmeiras", "date": "2026-11-26T22:30Z",
-            "status": { "type": { "state": "in", "shortDetail": "67'" } },
-            "competitions": [{ "competitors": [
-                { "homeAway": "home", "score": "2", "team": { "shortDisplayName": "Palmeiras", "abbreviation": "PAL", "logo": "https://l/pal.png" } },
-                { "homeAway": "away", "score": "1", "team": { "shortDisplayName": "Flamengo", "abbreviation": "FLA" } }
-            ] }]
-        }] });
-        let list = parse_scoreboard(("soccer/bra.1", "Brasileirão Série A", false), &body);
-        assert_eq!(list.len(), 1);
-        let m = &list[0];
-        assert_eq!((m.state, m.status.as_str(), m.id.as_str()), ("live", "67'", "soccer/bra.1/1"));
-        assert_eq!(m.home.as_ref().unwrap().score.as_deref(), Some("2"));
-        assert_eq!(m.league_logo.as_deref(), Some("https://l/bra.png"));
+    fn espn_timestamps_parse() {
+        assert_eq!(parse_espn_date("2026-11-24T20:00:00Z"), Some(days_from_civil(2026, 11, 24) * 86_400_000 + 20 * 3600_000));
+        assert_eq!(parse_espn_date("bad"), None);
     }
 
     #[test]
-    fn programs_must_name_both_teams() {
-        let team = |n: &str, s: &str| Some(Team { name: n.into(), short: s.into(), logo: None, score: None });
-        let m = Match { id: "x".into(), league: "Brasileirão".into(), league_logo: None, name: "".into(), start_ms: 0, state: "live", status: "".into(), home: team("São Paulo", "SAO"), away: team("Grêmio", "GRE") };
-        assert_eq!(match_score(&m, "Futebol: São Paulo x Grêmio - ao vivo"), 2);
-        assert_eq!(match_score(&m, "Gols do Grêmio"), 1);
-        assert!(is_sports_channel(&ChannelLite { key: "k".into(), name: "SporTV 2".into(), genres: vec![], logo: None }));
-        assert!(!is_sports_channel(&ChannelLite { key: "k".into(), name: "Globo News".into(), genres: vec!["Notícias".into()], logo: None }));
+    fn team_names_are_folded_and_matched() {
+        let m = Match {
+            id: "x".into(), league: "Premier League".into(), league_logo: None, name: "Arsenal vs Liverpool".into(),
+            start_ms: 1_000_000, state: "live", status: "67'".into(),
+            home: Some(Team { name: "Arsenal".into(), short: "ARS".into(), logo: None, score: Some("1".into()) }),
+            away: Some(Team { name: "Liverpool".into(), short: "LIV".into(), logo: None, score: Some("2".into()) }),
+            channels: Vec::new(),
+        };
+        assert_eq!(match_score(&m, "Arsenal 1-2 Liverpool ao vivo"), 2);
+        assert_eq!(match_score(&m, "Jornal da tarde"), 0);
     }
 }

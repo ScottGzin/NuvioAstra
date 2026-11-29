@@ -126,7 +126,10 @@ pub fn resolve(state: &AppState, key: &str) -> Option<Result<Vec<StreamGroup>, S
     let name = stored(state).into_iter().find(|p| p.id == playlist).map(|p| p.name);
     let entry = LOADED.lock().expect("m3u").as_ref().and_then(|l| l.get(playlist)).and_then(|r| r.as_ref().ok()).and_then(|e| e.get(index)).cloned();
     Some(match (name, entry) {
-        (Some(name), Some(entry)) => Ok(streams::register(&state.streams, name, &m3u::stream_payload(&entry), &format!("m3u:{playlist}"))),
+        (Some(name), Some(entry)) => {
+            let item = state.streams.put_direct(key, &name, &entry.url);
+            Ok(vec![StreamGroup { addon_name: name, streams: vec![item], error: None }])
+        }
         _ => Err("Este canal não está mais na lista. Recarregue os canais.".into()),
     })
 }

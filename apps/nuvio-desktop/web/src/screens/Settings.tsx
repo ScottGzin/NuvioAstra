@@ -5,82 +5,76 @@
 import { ReleaseNotes } from "../components/ReleaseNotes";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  AccountLine as AccountIcon, AddonsLine as AddonsIcon, AppearanceLine as AppearanceIcon, LinkLine as IntegrationsIcon, AudioLine as AudioIcon, HomeLine as HomeIcon, P2pLine as P2pIcon,
-  PendingLine as PendingIcon, TorboxLine as TorboxIcon, DownloadsLine as DownloadsIcon, PlaybackLine as PlaybackIcon, ProfileDataLine as ProfileDataIcon, SubtitlesLine as SubtitlesIcon, UpdatesLine as UpdatesIcon,
+  AccountLine as AccountIcon, AddonsLine as AddonsIcon, AudioLine as AudioIcon, HomeLine as HomeIcon, P2pLine as P2pIcon, TvLine as DetailsIcon,
+  PendingLine as PendingIcon, PlaybackLine as PlaybackIcon, ProfileDataLine as ProfileDataIcon, SubtitlesLine as SubtitlesIcon, UpdatesLine as UpdatesIcon,
+  ServicesLine as ServicesIcon,
 } from "../components/SidebarIcons";
 import { api, errorText, onRemoteSettingsChanged } from "../api";
 import { AccountPanel } from "../components/AccountPanel";
 import { AddonsManager } from "../components/AddonsManager";
+import { PluginsManager } from "../components/PluginsManager";
 import { checkForUpdates, installUpdate, useUpdates } from "../updates";
 import { Avatar } from "../components/ProfileMenu";
+import { chooserOnLaunch, setChooserOnLaunch } from "../components/WhoIsWatching";
 import { LANGUAGES, languageLabel } from "../languages";
 import { P2P_CONSENT_TEXT, megabytes } from "../components/TorrentStart";
 import { ANIME_MODES, ENHANCEMENTS, MOTIONS } from "../player/EnhanceMenu";
 import { Row, Toggle } from "../components/SettingControls";
 import { SubtitleAppearance } from "../components/SubtitleAppearance";
 import { HeroCatalogs } from "../components/HeroCatalogs";
-import { WatchingSettings } from "../components/WatchingSettings";
-import { DownloadsSection, TorboxSection } from "../components/ServiceSettings";
-import { SourcesSection } from "../components/SourceSettings";
-import { applyCardStyle, CARD_RADII, CARD_WIDTHS } from "../cardStyle";
-import { refreshLibraryViews } from "../library";
-import { SHORTCUTS } from "../player/PlayerExtras";
-import { screensChanged } from "../screens";
+import { AudioSettings } from "../components/AudioSettings";
+import { BufferSettings } from "../components/BufferSettings";
+import { ControlsSettings } from "../components/ControlsSettings";
+import { DownloadsSection } from "../components/DownloadsSection";
 import { CollectionsEditor } from "../components/CollectionsEditor";
-import { TmdbSection } from "../components/TmdbSettings";
-import { SimklSection } from "../components/SimklSettings";
-import { DiscordSection } from "../components/DiscordSettings";
-import { PluginsSection } from "../components/PluginsSettings";
-import { MdbListSection } from "../components/MdbListSettings";
-import { chooserOnLaunch, setChooserOnLaunch } from "../components/LaunchScreens";
-import type { ScreenSettings, PlaybackExtras, CatalogChoice, P2pCacheName, P2pProfileName, P2pSettings, PlayerSettings, ProfileSettings, AnimeModeName, EnhancementName, MotionName, ResizeModeName, SettingsView, SubtitleSettings } from "../types";
+import { ServersPanel } from "../components/ServersPanel";
+import { PosterCardStyle } from "../components/PosterCardStyle";
+import { SourceSettings } from "../components/SourceSettings";
+import { StreamsSettingsPanel } from "../components/StreamsSettingsPanel";
+import { TrackingCredentialsPanel } from "../components/TrackingCredentialsPanel";
+import { WatchingSettings } from "../components/WatchingSettings";
+import { refreshLibraryViews } from "../library";
+import type { CatalogChoice, ContinueWatchingSettings, DebridSettingsInput, DebridSettingsView, MdblistSettingsInput, MdblistSettingsView, MetaScreenSettings, P2pCacheName, P2pProfileName, P2pSettings, PlayerSettings, ProfileSettings, AnimeModeName, EnhancementName, MotionName, ResizeModeName, SettingsView, SubtitleSettings, TmdbSettingsInput, TmdbSettingsView } from "../types";
 import { LANGUAGES_UI, addonLabel, localizeCatalogTitle, locale, t, useLang, type Lang } from "../i18n";
-import { chooseAppLanguage, chosenLanguage } from "../appLanguage";
+import { chooseAppLanguage } from "../appLanguage";
 import { message } from "../rustErrors";
 
-type Section = "account" | "home" | "plugins" | "tmdb" | "simkl" | "mdblist" | "discord" | "collections" | "details" | "continue" | "posters" | "addons" | "playback" | "watching" | "controls" | "sources" | "p2p" | "torbox" | "downloads" | "audio" | "subtitles" | "data" | "updates" | "pending";
+type Section = "account" | "home" | "layout" | "details" | "collections" | "sources" | "addons" | "plugins" | "playback" | "watching" | "controls" | "p2p" | "downloads" | "audio" | "subtitles" | "services" | "servers" | "debrid" | "data" | "updates" | "pending";
 
-// The menu: a few groups, each opening into its pages (only one group open at a time).
-//   Conta e perfil      who is using the app
-//   Aparência           how the screens look (Início, Continuar assistindo, detalhes, pôsteres, coleções)
-//   Conteúdo            where titles come from (addons, plugins)
-//   Player              everything about playback
-//   Fontes e downloads  how a source is chosen and opened (debrid, torrent) and downloads
-//   Integrações         outside services; Sobre o app
+// The upstream menu: a few groups, each opening into its pages (one group open at a time).
 const GROUPS: { id: string; label: string; icon: ReactNode; sections: { id: Section; label: string; icon: ReactNode }[] }[] = [
   { id: "profile", label: "Conta e perfil", icon: <AccountIcon />, sections: [
     { id: "account", label: "Conta", icon: <AccountIcon /> },
     { id: "data", label: "Perfil e dados", icon: <ProfileDataIcon /> },
   ] },
-  { id: "appearance", label: "Aparência", icon: <AppearanceIcon />, sections: [
+  { id: "appearance", label: "Aparência", icon: <DetailsIcon />, sections: [
     { id: "home", label: "Início", icon: <HomeIcon /> },
-    { id: "continue", label: "Continuar assistindo", icon: <HomeIcon /> },
-    { id: "details", label: "Tela de detalhes", icon: <HomeIcon /> },
-    { id: "posters", label: "Pôsteres", icon: <HomeIcon /> },
-    { id: "collections", label: "Coleções", icon: <HomeIcon /> },
+    { id: "layout", label: "Layout", icon: <HomeIcon /> },
+    { id: "details", label: "Detalhes", icon: <DetailsIcon /> },
+    { id: "collections", label: "Coleções", icon: <DetailsIcon /> },
   ] },
   { id: "content", label: "Conteúdo", icon: <AddonsIcon />, sections: [
     { id: "addons", label: "Addons", icon: <AddonsIcon /> },
-    { id: "plugins", label: "Plugins", icon: <AddonsIcon /> },
+    { id: "plugins", label: "Addons de programação", icon: <AddonsIcon /> },
   ] },
   { id: "player", label: "Player", icon: <PlaybackIcon />, sections: [
     { id: "playback", label: "Imagem e vídeo", icon: <PlaybackIcon /> },
+    { id: "watching", label: "Episódios e pular", icon: <PlaybackIcon /> },
     { id: "audio", label: "Áudio", icon: <AudioIcon /> },
     { id: "subtitles", label: "Legendas", icon: <SubtitlesIcon /> },
-    { id: "watching", label: "Episódios e pular", icon: <PlaybackIcon /> },
     { id: "controls", label: "Controles e buffer", icon: <PlaybackIcon /> },
   ] },
-  { id: "sources", label: "Fontes e downloads", icon: <DownloadsIcon />, sections: [
-    { id: "sources", label: "Fontes", icon: <DownloadsIcon /> },
-    { id: "torbox", label: "Debrid", icon: <TorboxIcon /> },
+  { id: "sources", label: "Fontes e downloads", icon: <AddonsIcon />, sections: [
+    { id: "sources", label: "Fontes", icon: <AddonsIcon /> },
     { id: "p2p", label: "Torrent / P2P", icon: <P2pIcon /> },
-    { id: "downloads", label: "Downloads", icon: <DownloadsIcon /> },
+    { id: "downloads", label: "Downloads", icon: <AddonsIcon /> },
   ] },
-  { id: "integrations", label: "Integrações", icon: <IntegrationsIcon />, sections: [
-    { id: "tmdb", label: "TMDB", icon: <AddonsIcon /> },
-    { id: "simkl", label: "Simkl", icon: <AddonsIcon /> },
-    { id: "mdblist", label: "MDBList", icon: <AddonsIcon /> },
-    { id: "discord", label: "Discord", icon: <AddonsIcon /> },
+  { id: "services", label: "Serviços", icon: <ServicesIcon />, sections: [
+    { id: "servers", label: "Servidores de mídia", icon: <AddonsIcon /> },
+    { id: "debrid", label: "Serviços conectados", icon: <ServicesIcon /> },
+  ] },
+  { id: "integrations", label: "Integrações", icon: <ServicesIcon />, sections: [
+    { id: "services", label: "Integrações", icon: <ServicesIcon /> },
   ] },
   { id: "app", label: "Sobre o app", icon: <UpdatesIcon />, sections: [
     { id: "updates", label: "Atualizações", icon: <UpdatesIcon /> },
@@ -88,34 +82,6 @@ const GROUPS: { id: string; label: string; icon: ReactNode; sections: { id: Sect
   ] },
 ];
 const SECTIONS = GROUPS.flatMap((g) => g.sections);
-
-/** What each page has, for the search box (labels of its options, in Portuguese). */
-const KEYWORDS: Partial<Record<Section, string>> = {
-  account: "conta nuvio entrar sair sincronizar email",
-  data: "perfil idioma interface pasta dados migração versão quem está assistindo",
-  home: "início destaque catálogos cards tamanho cantos paisagem nomes tipo lançado",
-  continue: "continuar assistindo estilo ordem clique retomar próximo episódio",
-  collections: "coleções pastas criar editar catálogos",
-  plugins: "plugins repositório scrapers fontes manifest provedores",
-  discord: "discord rich presence status perfil assistindo integrações",
-  simkl: "simkl conta conectar scrobble histórico assistidos importar anime integrações",
-  mdblist: "mdblist notas avaliações imdb rotten tomatoes metacritic letterboxd chave integrações",
-  tmdb: "tmdb chave api metadados elenco atores estúdios canais semelhantes saga coleção idioma imagens episódios trailers integrações",
-  details: "detalhes elenco informações episódios desfocar spoiler fundo grade",
-  posters: "pôster prévia mouse rpdb endereço personalizado",
-  addons: "addons instalar configurar remover ordem",
-  playback: "imagem vídeo decodificação anime4k movimento rtx hdr modo",
-  watching: "assistido próximo episódio pular introdução créditos",
-  controls: "segurar acelerar avisos conteúdo buffer cache disco atalhos teclado",
-  audio: "áudio idioma amplificação downmix estéreo trailer",
-  subtitles: "legendas idioma fonte tamanho cor contorno sombra sdh",
-  sources: "fontes automática regex falhar último link emblemas",
-  p2p: "torrent p2p upload cache conexão",
-  torbox: "debrid torbox real-debrid alldebrid premiumize debrid-link chave",
-  downloads: "downloads pasta baixar",
-  updates: "atualizações versão",
-  pending: "ainda não disponível",
-};
 const groupOf = (s: Section) => GROUPS.find((g) => g.sections.some((x) => x.id === s))!.id;
 
 /** The page left open, kept while the app runs (a new start opens Início again). */
@@ -129,7 +95,34 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
+/** Extra words that lead to a Settings section, so the search finds more than section titles. */
+const SETTING_KEYWORDS: Partial<Record<Section, string>> = {
+  home: "início catalogo catálogo destaque continuar assistindo gênero genre hero",
+  details: "detalhes seções episódios elenco fundo pôster capítulos blur",
+  sources: "fontes streams regex automático fallback reutilizar link youtube addons",
+  addons: "addon instalar configurar manifest",
+  plugins: "plugins addons de programação repositório scrapers manifest",
+  playback: "reprodução vídeo imagem decodificação mpv velocidade",
+  watching: "episódios pular próximo episódio threshold assistido buffer cache",
+  controls: "controlos controlos buffer cache segurar acelerar avisos conteúdo atalhos teclado",
+  p2p: "torrent p2p engine cache upload",
+  downloads: "downloads pasta downloads baixar arquivo",
+  audio: "áudio idioma som volume amplificação downmix canais atraso",
+  subtitles: "legendas subtitle legenda estilo sdsh cor tamanho",
+  services: "serviços tmdb mdblist debrid torbox discord trakt simkl integrações",
+  data: "perfil dados conta sincronização conta avatares idioma",
+  updates: "atualizações versão github",
+  pending: "não disponível recursos futuros downloads",
+};
+
 type Status = { kind: "idle" } | { kind: "saving" } | { kind: "saved"; note?: string } | { kind: "error"; message: string };
+
+// Languages offered by the TMDB page (the original accepts any BCP-47 tag; these are the usual ones).
+const TMDB_LANGUAGES: [string, string][] = [
+  ["en", "English"], ["en-US", "English (US)"], ["pt-BR", "Português (Brasil)"], ["ar", "العربية"],
+  ["es-ES", "Español"], ["fr-FR", "Français"], ["de-DE", "Deutsch"], ["tr-TR", "Türkçe"],
+  ["hi-IN", "हिन्दी"], ["ja-JP", "日本語"], ["ko-KR", "한국어"], ["zh-CN", "中文"],
+];
 
 // ---------- small controls ----------
 
@@ -148,25 +141,17 @@ function LanguageSelect({ value, onChange, special, label }: { value: string | n
 // ---------- page ----------
 
 export function Settings() {
-  useLang(); // re-renders the page when the language changes
+  const lang = useLang();
   const [view, setView] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<ProfileSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [section, setSection] = useState<Section>(remembered.section);
   const [openGroup, setOpenGroup] = useState<string | null>(remembered.group);
+  const [chooser, setChooser] = useState(chooserOnLaunch);
   useEffect(() => {
     remembered.section = section;
     remembered.group = openGroup;
   }, [section, openGroup]);
-  const [query, setQuery] = useState("");
-  const fold = (v: string) => v.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-  const found = query.trim()
-    ? SECTIONS.filter((s) => {
-        const words = fold(query).split(/\s+/).filter(Boolean);
-        const text = fold(`${t(s.label)} ${s.label} ${KEYWORDS[s.id] ?? ""}`);
-        return words.every((w) => text.includes(w));
-      })
-    : [];
   const choose = (s: Section) => {
     setSection(s);
     setOpenGroup(groupOf(s));
@@ -177,7 +162,23 @@ export function Settings() {
     const group = GROUPS.find((g) => g.id === id)!;
     if (!group.sections.some((s) => s.id === section)) setSection(group.sections[0].id);
   };
+  const [settingSearch, setSettingSearch] = useState("");
+  const [layoutPage, setLayoutPage] = useState<"menu" | "poster" | "streams">("menu");
   const [status, setStatus] = useState<Status>({ kind: "idle" });
+  // Services → Integrations → TMDB (the only integration ported so far).
+  const [servicePage, setServicePage] = useState<"menu" | "integrations" | "tracking" | "tmdb" | "debrid" | "mdblist" | "servers">("menu");
+  const [tmdb, setTmdb] = useState<TmdbSettingsView | null>(null);
+  const [tmdbError, setTmdbError] = useState<string | null>(null);
+  const [tmdbStatus, setTmdbStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [apiKeyDraft, setApiKeyDraft] = useState("");
+  const [debrid, setDebrid] = useState<DebridSettingsView | null>(null);
+  const [debridError, setDebridError] = useState<string | null>(null);
+  const [debridStatus, setDebridStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [debridDrafts, setDebridDrafts] = useState<Record<string, string>>({});
+  const [mdblist, setMdblist] = useState<MdblistSettingsView | null>(null);
+  const [mdblistError, setMdblistError] = useState<string | null>(null);
+  const [mdblistStatus, setMdblistStatus] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  const [mdblistKeyDraft, setMdblistKeyDraft] = useState("");
   const timer = useRef<number>(0);
   const pending = useRef<{ next: ProfileSettings; note?: string } | null>(null);
   /** Latest settings, including changes not rendered yet (several quick changes in a row). */
@@ -186,6 +187,15 @@ export function Settings() {
   const baseRef = useRef<ProfileSettings | null>(null);
   const profileRef = useRef<number | undefined>(undefined);
   const saving = useRef(false);
+
+  useEffect(() => {
+    if (!view) return;
+    const cards = view.settings.player.cards;
+    if (cards) {
+      document.documentElement.style.setProperty("--card-width", `${cards.width}px`);
+      document.documentElement.style.setProperty("--card-radius", `${cards.radius}px`);
+    }
+  }, [view]);
 
   useEffect(() => {
     api.settingsGet().then(
@@ -199,6 +209,96 @@ export function Settings() {
       (e) => setError(errorText(e)),
     );
   }, []);
+
+  // TMDB settings of the profile, loaded with the Services page.
+  useEffect(() => {
+    if (section !== "services") return;
+    let cancelled = false;
+    setTmdbError(null);
+    api.tmdbSettings().then(
+      (value) => !cancelled && setTmdb(value),
+      (e) => !cancelled && setTmdbError(errorText(e)),
+    );
+    api.debridSettings().then(
+      (value) => !cancelled && setDebrid(value),
+      (e) => !cancelled && setDebridError(errorText(e)),
+    );
+    api.mdblistSettings().then(
+      (value) => !cancelled && setMdblist(value),
+      (e) => !cancelled && setMdblistError(errorText(e)),
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [section, view?.profile.index]);
+
+  const saveTmdb = useCallback(async (change: Partial<TmdbSettingsInput>) => {
+    if (!tmdb) return;
+    setTmdbStatus("saving");
+    try {
+      const saved = await api.tmdbSettingsSet({
+        enabled: tmdb.enabled,
+        language: tmdb.language,
+        useMoreLikeThis: tmdb.useMoreLikeThis,
+        useCollections: tmdb.useCollections,
+        useArtwork: tmdb.useArtwork,
+        useBasicInfo: tmdb.useBasicInfo,
+        useDetails: tmdb.useDetails,
+        useCredits: tmdb.useCredits,
+        useEpisodes: tmdb.useEpisodes,
+        useTrailers: tmdb.useTrailers,
+        ...change,
+      });
+      setTmdb(saved);
+      setTmdbError(null);
+      setTmdbStatus("saved");
+      window.setTimeout(() => setTmdbStatus((current) => (current === "saved" ? "idle" : current)), 1600);
+    } catch (e) {
+      setTmdbStatus("error");
+      setTmdbError(errorText(e));
+    }
+  }, [tmdb]);
+
+  const saveDebrid = useCallback(async (change: Partial<DebridSettingsInput>) => {
+    if (!debrid) return;
+    setDebridStatus("saving");
+    try {
+      const saved = await api.debridSettingsSet({ enabled: debrid.enabled, ...change });
+      setDebrid(saved);
+      setDebridError(null);
+      setDebridStatus("saved");
+      window.setTimeout(() => setDebridStatus((current) => (current === "saved" ? "idle" : current)), 1600);
+    } catch (e) {
+      setDebridStatus("error");
+      setDebridError(errorText(e));
+    }
+  }, [debrid]);
+
+  const saveMdblist = useCallback(async (change: Partial<MdblistSettingsInput>) => {
+    if (!mdblist) return;
+    setMdblistStatus("saving");
+    try {
+      const saved = await api.mdblistSettingsSet({
+        enabled: mdblist.enabled,
+        useImdb: mdblist.useImdb,
+        useTmdb: mdblist.useTmdb,
+        useTomatoes: mdblist.useTomatoes,
+        useMetacritic: mdblist.useMetacritic,
+        useTrakt: mdblist.useTrakt,
+        useLetterboxd: mdblist.useLetterboxd,
+        useAudience: mdblist.useAudience,
+        useMal: mdblist.useMal,
+        ...change,
+      });
+      setMdblist(saved);
+      setMdblistError(null);
+      setMdblistStatus("saved");
+      window.setTimeout(() => setMdblistStatus((current) => (current === "saved" ? "idle" : current)), 1600);
+    } catch (e) {
+      setMdblistStatus("error");
+      setMdblistError(errorText(e));
+    }
+  }, [mdblist]);
 
   // The account sent something: shown at once. An edit still waiting keeps the screen as it is;
   // its save writes only that edit and returns both.
@@ -274,14 +374,6 @@ export function Settings() {
   const player = (change: (p: PlayerSettings) => PlayerSettings) =>
     update((s) => ({ ...s, player: change(s.player) }), t("Vale a partir da próxima reprodução."));
   const subtitle = (change: (p: SubtitleSettings) => SubtitleSettings) => player((p) => ({ ...p, subtitle: change(p.subtitle) }));
-  const screen = (change: Partial<ScreenSettings>) =>
-    update((s) => {
-      const next = { ...s, screens: { ...s.screens, ...change } };
-      screensChanged(next.screens);
-      return next;
-    }, undefined, 0);
-  const [chooser, setChooser] = useState(chooserOnLaunch);
-  const extras = (change: Partial<PlaybackExtras>) => update((s) => ({ ...s, playback: { ...s.playback, ...change } }), t("Vale a partir da próxima reprodução."), 0);
 
   const resetSection = (what: Section) => {
     if (!view || !draft) return;
@@ -291,8 +383,8 @@ export function Settings() {
     update((s) => {
       switch (what) {
         case "home": return { ...s, home: { ...d.home } };
-        case "playback": return { ...s, player: { ...s.player, resizeMode: d.player.resizeMode, decoderPriority: d.player.decoderPriority, nvidiaRtxSuperResolution: d.player.nvidiaRtxSuperResolution, nvidiaRtxHdr: d.player.nvidiaRtxHdr, motionSmoothing: d.player.motionSmoothing, videoEnhancement: d.player.videoEnhancement, picture: { ...d.player.picture } } };
-        case "watching": return { ...s, player: { ...s.player, skipSegmentsEnabled: d.player.skipSegmentsEnabled, autoSkipSegments: [...d.player.autoSkipSegments], nextEpisodeThresholdMode: d.player.nextEpisodeThresholdMode, nextEpisodeThresholdPercent: d.player.nextEpisodeThresholdPercent, nextEpisodeThresholdMinutes: d.player.nextEpisodeThresholdMinutes, watchedPercent: d.player.watchedPercent } };
+        case "playback":
+        case "watching": return { ...s, player: { ...s.player, resizeMode: d.player.resizeMode, decoderPriority: d.player.decoderPriority, nvidiaRtxSuperResolution: d.player.nvidiaRtxSuperResolution, nvidiaRtxHdr: d.player.nvidiaRtxHdr, motionSmoothing: d.player.motionSmoothing, videoEnhancement: d.player.videoEnhancement, picture: { ...d.player.picture }, skipSegmentsEnabled: d.player.skipSegmentsEnabled, autoSkipSegments: [...d.player.autoSkipSegments], nextEpisodeThresholdMode: d.player.nextEpisodeThresholdMode, nextEpisodeThresholdPercent: d.player.nextEpisodeThresholdPercent, nextEpisodeThresholdMinutes: d.player.nextEpisodeThresholdMinutes, watchedPercent: d.player.watchedPercent } };
         case "audio": return { ...s, player: { ...s.player, preferredAudioLanguage: d.player.preferredAudioLanguage, secondaryPreferredAudioLanguage: d.player.secondaryPreferredAudioLanguage } };
         case "subtitles": return { ...s, player: { ...s.player, preferredSubtitleLanguage: d.player.preferredSubtitleLanguage, secondaryPreferredSubtitleLanguage: d.player.secondaryPreferredSubtitleLanguage, subtitle: { ...d.player.subtitle } } };
         default: return s;
@@ -304,6 +396,9 @@ export function Settings() {
   if (!view || !draft) return <div className="screen-message">{t("Carregando configurações…")}</div>;
   const p = draft.player;
   const sub = p.subtitle;
+  // Media servers and debrid are their own Settings pages; the old service sub-pages stay under
+  // "Integrações" for TMDB/MDBList/tracking.
+  const effectivePage = section === "servers" ? "servers" : section === "debrid" ? "debrid" : servicePage;
 
   return (
     <div className="settings">
@@ -318,42 +413,39 @@ export function Settings() {
         <input
           className="settings-search"
           type="search"
-          placeholder={t("Buscar nas configurações")}
           aria-label={t("Buscar nas configurações")}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t("Buscar nas configurações")}
           data-testid="settings-search"
+          value={settingSearch}
+          onChange={(e) => setSettingSearch(e.target.value)}
         />
-        {query.trim() && (
-          <div className="settings-search-results" data-testid="settings-search-results">
-            {found.length === 0 && <div className="muted small">{t("Nada encontrado.")}</div>}
-            {found.map((s) => (
-              <button key={s.id} className={`nav-item nav-sub ${section === s.id ? "active" : ""}`} data-result={s.id} onClick={() => { choose(s.id); setQuery(""); }}>
-                <span>{t(s.label)}</span>
-              </button>
-            ))}
-          </div>
-        )}
-        {!query.trim() && GROUPS.map((g) => {
-          const open = openGroup === g.id;
-          const current = g.sections.some((s) => s.id === section);
-          return (
-            <div key={g.id} className={`nav-group ${open ? "open" : ""}`}>
-              <button className={`nav-item nav-group-head ${current ? "current" : ""}`} data-group={g.id} aria-expanded={open} onClick={() => toggleGroup(g.id)}>
-                <span className="nav-icon" aria-hidden>{g.icon}</span>
-                <span className="nav-group-label">{t(g.label)}</span>
-                <Chevron open={open} />
-              </button>
-              <div className="nav-sub-list" hidden={!open}>
-                {g.sections.map((s) => (
-                  <button key={s.id} className={`nav-item nav-sub ${section === s.id ? "active" : ""}`} data-section={s.id} onClick={() => choose(s.id)}>
-                    <span>{t(s.label)}</span>
-                  </button>
-                ))}
-              </div>
+        {settingSearch.trim() === "" ? GROUPS.map((g) => (
+          <div key={g.id} className="nav-group">
+            <button className="nav-group-head" data-group={g.id} aria-expanded={openGroup === g.id} onClick={() => toggleGroup(g.id)}>
+              <span className="nav-icon" aria-hidden>{g.icon}</span>
+              <span>{t(g.label)}</span>
+              <Chevron open={openGroup === g.id} />
+            </button>
+            <div className="nav-sub-list">
+              {openGroup === g.id && g.sections.map((s) => (
+                <button key={s.id} className={`nav-item nav-sub ${section === s.id ? "active" : ""}`} data-section={s.id} onClick={() => { if (s.id === "services") setServicePage("menu"); choose(s.id); }}>
+                  <span className="nav-icon" aria-hidden>{s.icon}</span>
+                  <span>{t(s.label)}</span>
+                </button>
+              ))}
             </div>
-          );
-        })}
+          </div>
+        )) : SECTIONS.filter((s) => {
+          const q = settingSearch.trim().toLocaleLowerCase();
+          const label = t(s.label).toLocaleLowerCase();
+          const keywords = SETTING_KEYWORDS[s.id] ?? "";
+          return label.includes(q) || keywords.includes(q);
+        }).map((s) => (
+          <button key={s.id} className={`nav-item ${section === s.id ? "active" : ""}`} data-section={s.id} onClick={() => { if (s.id === "services") setServicePage("menu"); choose(s.id); }}>
+            <span className="nav-icon" aria-hidden>{s.icon}</span>
+            <span>{t(s.label)}</span>
+          </button>
+        ))}
       </nav>
 
       <div className="settings-body" key={section}>
@@ -364,7 +456,7 @@ export function Settings() {
             {status.kind === "saved" && `${t("✓ Salvo")}${status.note ? ` · ${status.note}` : ""}`}
             {status.kind === "error" && t("Não foi possível salvar: {error}", { error: message(status.message) })}
           </span>
-          {["home", "playback", "watching", "audio", "subtitles"].includes(section) && (
+          {["home", "playback", "audio", "subtitles"].includes(section) && (
             <button className="ghost" onClick={() => resetSection(section)}>{t("Restaurar padrões")}</button>
           )}
         </header>
@@ -372,9 +464,62 @@ export function Settings() {
         {section === "home" && (
           <HomeSection settings={draft} catalogs={view.catalogs} update={update} />
         )}
+        {section === "layout" && (layoutPage === "menu" ? (
+          <div className="settings-group">
+            <button className="integration-row" data-service="poster" onClick={() => setLayoutPage("poster")}>
+              <span className="integration-icon link">▧</span>
+              <span className="integration-text">
+                <span className="setting-title">{t("Poster Card Style")}</span>
+                <span className="muted small">{t("Tune card width and corner radius.")}</span>
+              </span>
+              <span className="integration-arrow" aria-hidden>›</span>
+            </button>
+            <button className="integration-row" data-service="streams" onClick={() => setLayoutPage("streams")}>
+              <span className="integration-icon link">≡</span>
+              <span className="integration-text">
+                <span className="setting-title">{t("Streams")}</span>
+                <span className="muted small">{t("Stream result display and badge URL rules.")}</span>
+              </span>
+              <span className="integration-arrow" aria-hidden>›</span>
+            </button>
+          </div>
+        ) : layoutPage === "streams" ? (
+          <>
+            <div className="settings-subhead">
+              <button className="ghost" onClick={() => setLayoutPage("menu")}>← {t("Layout")}</button>
+              <h2>{t("Streams")}</h2>
+            </div>
+            <StreamsSettingsPanel />
+          </>
+        ) : (
+          <>
+            <div className="settings-subhead">
+              <button className="ghost" onClick={() => setLayoutPage("menu")}>← {t("Layout")}</button>
+              <h2>{t("Poster Card Style")}</h2>
+            </div>
+            {draft && <PosterCardStyle value={draft.player} onChange={(change) => update((s) => ({ ...s, player: change(s.player) }))} />}
+          </>
+        ))}
+
+        {section === "details" && (
+          <DetailsSection
+            settings={draft.metaScreen}
+            update={(change) => update((s) => ({ ...s, metaScreen: change(s.metaScreen) }), t("A tela de detalhes é atualizada."))}
+          />
+        )}
 
         {section === "account" && <AccountPanel />}
+        {section === "collections" && <CollectionsEditor />}
+        {section === "sources" && (
+          <div className="settings-group">
+            <SourceSettings value={draft.player} addons={[...new Set(view.catalogs.map((c) => c.addonName))].sort()} onChange={player} />
+          </div>
+        )}
         {section === "addons" && <AddonsManager />}
+
+        {section === "plugins" && <PluginsManager />}
+
+        {section === "downloads" && <DownloadsSection />}
 
         {section === "playback" && (
           <div className="settings-group">
@@ -420,83 +565,27 @@ export function Settings() {
         {section === "watching" && (
           <div className="settings-group">
             <WatchingSettings value={p} onChange={player} />
+            <BufferSettings value={p} onChange={player} />
           </div>
         )}
-
-        {section === "torbox" && <TorboxSection settings={draft.debrid} update={(change) => update((s) => ({ ...s, debrid: change(s.debrid) }), t("Vale para as próximas fontes."), 0)} />}
-        {section === "downloads" && <DownloadsSection />}
-        {section === "sources" && <SourcesSection value={draft.sources} onChange={(change) => update((s) => ({ ...s, sources: change(s.sources) }), t("Vale para as próximas fontes."), 400)} />}
-        {section === "p2p" && <P2pSection settings={draft.p2p} update={(change) => update((s) => ({ ...s, p2p: change(s.p2p) }), t("Vale a partir da próxima fonte torrent."), 0)} />}
 
         {section === "controls" && (
-          <div className="settings-group" data-testid="controls-settings">
-            <h3 className="settings-subhead">{t("Controles")}</h3>
-            <Row title={t("Segurar para acelerar")} description={t("Segurar o clique no vídeo, o botão +10 s ou a tecla L toca mais rápido enquanto segura.")}>
-              <Toggle label={t("Segurar para acelerar")} checked={draft.playback.holdToSpeedEnabled} onChange={(v) => extras({ holdToSpeedEnabled: v })} />
-            </Row>
-            {draft.playback.holdToSpeedEnabled && (
-              <Row title={t("Velocidade ao segurar")}>
-                <select aria-label={t("Velocidade ao segurar")} value={draft.playback.holdToSpeedValue} onChange={(e) => extras({ holdToSpeedValue: Number(e.target.value) })}>
-                  {[1.5, 2, 2.5, 3].map((v) => <option key={v} value={v}>{`${String(v).replace(".", ",")}x`}</option>)}
-                </select>
-              </Row>
-            )}
-            <Row title={t("Avisos de conteúdo")} description={t("Ao começar um filme ou episódio, mostra por alguns segundos os avisos do guia para pais do IMDb (violência, linguagem…). Só o código IMDb do título é enviado.")}>
-              <Toggle label={t("Avisos de conteúdo")} checked={draft.playback.showParentalGuide} onChange={(v) => extras({ showParentalGuide: v })} />
-            </Row>
-            <h3 className="settings-subhead">{t("Buffer e cache")}</h3>
-            <Row title={t("Buffer à frente")} description={t("Quanto do vídeo fica guardado adiante. Mais ajuda em internet instável e usa mais memória.")}>
-              <select aria-label={t("Buffer à frente")} value={draft.playback.cacheMb} onChange={(e) => extras({ cacheMb: Number(e.target.value) })}>
-                {[50, 100, 150, 300, 500, 1000, 2000].map((v) => <option key={v} value={v}>{v >= 1000 ? `${v / 1000} GB` : `${v} MB`}{v === 150 ? ` (${t("padrão")})` : ""}</option>)}
-              </select>
-            </Row>
-            <Row title={t("Buffer para voltar")} description={t("Quanto do que já passou fica guardado para voltar sem baixar de novo.")}>
-              <select aria-label={t("Buffer para voltar")} value={draft.playback.backCacheMb} onChange={(e) => extras({ backCacheMb: Number(e.target.value) })}>
-                {[25, 50, 100, 200, 500].map((v) => <option key={v} value={v}>{`${v} MB`}{v === 50 ? ` (${t("padrão")})` : ""}</option>)}
-              </select>
-            </Row>
-            <Row title={t("Cache em disco")} description={t("Guarda o buffer no disco em vez da memória (útil com buffers grandes). Fica na pasta de dados do app.")}>
-              <Toggle label={t("Cache em disco")} checked={draft.playback.diskCache} onChange={(v) => extras({ diskCache: v })} />
-            </Row>
-            <h3 className="settings-subhead">{t("Atalhos do player")}</h3>
-            <dl className="shortcut-list">
-              {SHORTCUTS.map(([keys, action]) => (
-                <div key={keys} className="shortcut"><dt>{t(keys)}</dt><dd>{t(action)}</dd></div>
-              ))}
-            </dl>
+          <div className="settings-group">
+            <ControlsSettings value={p} onChange={player} />
           </div>
         )}
+
+        {section === "p2p" && <P2pSection settings={draft.p2p} update={(change) => update((s) => ({ ...s, p2p: change(s.p2p) }), t("Vale a partir da próxima fonte torrent."), 0)} />}
 
         {section === "audio" && (
           <div className="settings-group">
-            <Row title={t("Amplificação")} description={t("Aumenta o volume além do máximo (útil em vídeos com áudio baixo). Também ajustável no player.")}>
-              <select aria-label={t("Amplificação")} data-setting="audioGainDb" value={draft.playback.audioGainDb} onChange={(e) => extras({ audioGainDb: Number(e.target.value) })}>
-                {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => <option key={v} value={v}>{v === 0 ? t("Desligada") : `+${v} dB`}</option>)}
-              </select>
-            </Row>
-            <Row title={t("Converter para estéreo (downmix)")} description={t("Mistura áudio 5.1/7.1 em dois canais, para fones e caixas estéreo (diálogos mais audíveis).")}>
-              <Toggle label={t("Converter para estéreo (downmix)")} checked={draft.playback.downmix} onChange={(v) => extras({ downmix: v })} />
-            </Row>
-            <Row title={t("Idioma dos trailers")} description={t("O “Assistir trailer” procura no YouTube o trailer nesse idioma (ex.: dublado) ao ser clicado. Sem um vídeo adequado, toca o trailer do addon.")}>
-              <select aria-label={t("Idioma dos trailers")} data-setting="trailerLanguage" value={draft.trailer.language} onChange={(e) => update((s) => ({ ...s, trailer: { language: e.target.value } }), t("Vale para o próximo trailer."), 0)}>
-                <option value="original">{t("Original do addon")}</option>
-                <option value="pt-BR">{t("Português (Brasil) — dublado")}</option>
-                <option value="pt-PT">{t("Português (Portugal)")}</option>
-                <option value="en">{t("Inglês")}</option>
-                <option value="es">{t("Espanhol (Espanha)")}</option>
-                <option value="es-419">{t("Espanhol (América Latina)")}</option>
-                <option value="fr">{t("Francês")}</option>
-                <option value="de">{t("Alemão")}</option>
-                <option value="it">{t("Italiano")}</option>
-                <option value="ja">{t("Japonês")}</option>
-              </select>
-            </Row>
             <Row title={t("Idioma de áudio preferido")} description={t("“Idioma do dispositivo” = {list} neste PC.", { list: view.deviceLanguages.join(", ") || t("não identificado") })}>
               <LanguageSelect label={t("Idioma de áudio preferido")} value={p.preferredAudioLanguage} special={[["device", t("Idioma do dispositivo")], ["default", t("Padrão do arquivo")], ["original", t("Idioma original")]]} onChange={(v) => player((x) => ({ ...x, preferredAudioLanguage: v ?? "device" }))} />
             </Row>
             <Row title={t("Idioma de áudio secundário")} description={t("Usado quando o preferido não existe no arquivo.")}>
               <LanguageSelect label={t("Idioma de áudio secundário")} value={p.secondaryPreferredAudioLanguage} special={[["", t("Nenhum")]]} onChange={(v) => player((x) => ({ ...x, secondaryPreferredAudioLanguage: v }))} />
             </Row>
+            <AudioSettings value={p} onChange={player} />
             <p className="muted small pad-top">{t("“Idioma original” usa o idioma do dispositivo enquanto o Nuvio Astra não conhece o idioma original do título (mesma regra do Nuvio original quando essa informação falta).")}</p>
           </div>
         )}
@@ -513,117 +602,297 @@ export function Settings() {
             <Row title={t("Remover descrições para surdos (SDH)")} description={t("Oculta trechos como [música] e (risos).")}>
               <Toggle label={t("Remover SDH")} checked={sub.stripSdh} onChange={(v) => subtitle((s) => ({ ...s, stripSdh: v }))} />
             </Row>
-          </div>
-        )}
-
-        {section === "collections" && <CollectionsEditor />}
-
-        {section === "discord" && <DiscordSection />}
-
-        {section === "plugins" && <PluginsSection />}
-
-        {section === "simkl" && <SimklSection settings={draft.simkl} onChange={(change) => update((s) => ({ ...s, simkl: { ...s.simkl, ...change } }), undefined, 0)} />}
-
-        {section === "mdblist" && <MdbListSection settings={draft.mdblist} onChange={(change) => update((s) => ({ ...s, mdblist: { ...s.mdblist, ...change } }), undefined, 0)} />}
-
-        {section === "tmdb" && <TmdbSection settings={draft.tmdb} onChange={(change) => update((s) => ({ ...s, tmdb: { ...s.tmdb, ...change } }), undefined, 0)} />}
-
-        {section === "details" && (
-          <div className="settings-group" data-testid="details-settings">
-            <Row title={t("Elenco")} description={t("Mostra o elenco na tela de detalhes.")}>
-              <Toggle label={t("Elenco")} checked={draft.screens.detailsShowCast} onChange={(v) => screen({ detailsShowCast: v })} />
-            </Row>
-            <Row title={t("Informações")} description={t("Classificação, roteiro, país, idioma, prêmios e site.")}>
-              <Toggle label={t("Informações")} checked={draft.screens.detailsShowInfo} onChange={(v) => screen({ detailsShowInfo: v })} />
-            </Row>
-            <Row title={t("Episódios")} description={t("Lista com sinopse ou grade de imagens.")}>
-              <select aria-label={t("Episódios")} value={draft.screens.detailsEpisodeStyle} onChange={(e) => screen({ detailsEpisodeStyle: e.target.value as "list" | "grid" })} data-setting="detailsEpisodeStyle">
-                <option value="list">{t("Lista")}</option>
-                <option value="grid">{t("Grade")}</option>
-              </select>
-            </Row>
-            <Row title={t("Desfocar episódios não assistidos")} description={t("Vale para o app todo: esconde a imagem e a sinopse dos episódios que você ainda não viu, na tela de detalhes e no Continuar assistindo (evita spoilers).")}>
-              <Toggle label={t("Desfocar episódios não assistidos")} checked={draft.screens.detailsBlurUnwatched} onChange={(v) => screen({ detailsBlurUnwatched: v })} />
-            </Row>
-            <Row title={t("Fundo")}>
-              <select aria-label={t("Fundo")} value={draft.screens.detailsBackground} onChange={(e) => screen({ detailsBackground: e.target.value as "normal" | "cinematic" | "none" })}>
-                <option value="normal">{t("Imagem do título")}</option>
-                <option value="cinematic">{t("Cinematográfico (mais escuro e desfocado)")}</option>
-                <option value="none">{t("Sem imagem")}</option>
-              </select>
+            <Row title={t("Sincronização automática da legenda")} description={t("Compara a legenda escolhida com outras disponíveis e aplica o atraso encontrado. Sem chave, sem análise de áudio e só quando há correspondência confiável.")}>
+              <Toggle label={t("Sincronizar ao escolher uma legenda")} checked={sub.autoSyncEnabled} onChange={(v) => subtitle((s) => ({ ...s, autoSyncEnabled: v }))} />
             </Row>
           </div>
         )}
 
-        {section === "continue" && (
-          <div className="settings-group" data-testid="continue-settings">
-            <Row title={t("Mostrar no Início")}>
-              <Toggle label={t("Mostrar Continuar assistindo no Início")} checked={draft.screens.cwVisible} onChange={(v) => screen({ cwVisible: v })} />
-            </Row>
-            <Row title={t("Estilo")}>
-              <select aria-label={t("Estilo")} value={draft.screens.cwStyle} onChange={(e) => screen({ cwStyle: e.target.value as "card" | "wide" | "poster" })} data-setting="cwStyle">
-                <option value="card">{t("Cartão")}</option>
-                <option value="wide">{t("Largo, com informações")}</option>
-                <option value="poster">{t("Pôster")}</option>
-              </select>
-            </Row>
-            <Row title={t("Imagem do episódio")} description={t("Usa a imagem do próprio episódio em vez da imagem da série.")}>
-              <Toggle label={t("Imagem do episódio")} checked={draft.screens.cwEpisodeThumbnails} onChange={(v) => screen({ cwEpisodeThumbnails: v })} />
-            </Row>
-            <Row title={t("Episódios ainda não lançados")} description={t("Mostra o próximo episódio mesmo antes da estreia, com a data.")}>
-              <Toggle label={t("Episódios ainda não lançados")} checked={draft.screens.cwShowUnaired} onChange={(v) => screen({ cwShowUnaired: v })} />
-            </Row>
-            <Row title={t("Ordem")}>
-              <select aria-label={t("Ordem")} value={draft.screens.cwSort} onChange={(e) => screen({ cwSort: e.target.value as "default" | "streaming" | "split" })} data-setting="cwSort">
-                <option value="default">{t("Padrão (mais recentes)")}</option>
-                <option value="streaming">{t("Estilo streaming (começados primeiro)")}</option>
-                <option value="split">{t("Não lançados no fim")}</option>
-              </select>
-            </Row>
-            <Row title={t("Ao clicar")}>
-              <select aria-label={t("Ao clicar")} value={draft.screens.cwClick} onChange={(e) => screen({ cwClick: e.target.value as "stream" | "details" | "detailsForUpcoming" })} data-setting="cwClick">
-                <option value="stream">{t("Abrir as fontes para continuar")}</option>
-                <option value="details">{t("Abrir a tela de detalhes")}</option>
-                <option value="detailsForUpcoming">{t("Detalhes só para episódios não lançados")}</option>
-              </select>
-            </Row>
-            <Row title={t("Perguntar ao abrir o app")} description={t("Ao abrir, oferece continuar o último filme ou episódio que ficou pela metade.")}>
-              <Toggle label={t("Perguntar ao abrir o app")} checked={draft.screens.cwResumePrompt} onChange={(v) => screen({ cwResumePrompt: v })} />
-            </Row>
+        {(section === "services" || section === "servers" || section === "debrid") && (effectivePage === "menu" ? (
+          <div className="settings-group">
+            <button className="integration-row" data-service="integrations" onClick={() => setServicePage("integrations")}>
+              <span className="integration-icon link">↔</span>
+              <span className="integration-text">
+                <span className="setting-title">{t("Integrações")}</span>
+                <span className="muted small">{t("Gerenciar integrações disponíveis")}</span>
+              </span>
+              <span className="integration-arrow" aria-hidden>›</span>
+            </button>
+            <button className="integration-row" data-service="tracking" onClick={() => setServicePage("tracking")}>
+              <span className="integration-icon link">♻</span>
+              <span className="integration-text">
+                <span className="setting-title">{t("Rastreamento")}</span>
+                <span className="muted small">{t("Conecte provedores de rastreamento e escolha qual alimenta sua Biblioteca e Continuar assistindo.")}</span>
+              </span>
+              <span className="integration-arrow" aria-hidden>›</span>
+            </button>
           </div>
-        )}
-
-        {section === "posters" && (
-          <div className="settings-group" data-testid="posters-settings">
-            <Row title={t("Prévia ao passar o mouse")} description={t("Mostra um cartão maior com sinopse, ano e nota quando o mouse para sobre um pôster.")}>
-              <Toggle label={t("Prévia ao passar o mouse")} checked={draft.screens.hoverPreview} onChange={(v) => screen({ hoverPreview: v })} />
-            </Row>
-            {draft.screens.hoverPreview && (
-              <Row title={t("Tempo até a prévia")}>
-                <select aria-label={t("Tempo até a prévia")} value={draft.screens.hoverDelayMs} onChange={(e) => screen({ hoverDelayMs: Number(e.target.value) })}>
-                  {[500, 1000, 1500, 2000, 2500, 3000, 4000, 5000].map((v) => <option key={v} value={v}>{`${String(v / 1000).replace(".", ",")} s`}</option>)}
-                </select>
-              </Row>
+        ) : effectivePage === "tracking" ? (
+          <>
+            <div className="settings-subhead">
+              <button className="ghost" onClick={() => setServicePage("menu")}>← {t("Serviços")}</button>
+              <h2>{t("Rastreamento")}</h2>
+            </div>
+            <TrackingCredentialsPanel settings={draft} update={update} />
+          </>
+        ) : effectivePage === "integrations" ? (
+          <>
+          <div className="settings-subhead">
+            <button className="ghost" data-testid="integrations-back" onClick={() => setServicePage("menu")}>← {t("Serviços")}</button>
+            <h2>{t("Integrações")}</h2>
+          </div>
+          <div className="settings-group">
+            <button className="integration-row" onClick={() => setServicePage("tmdb")} data-service="tmdb">
+              <span className="integration-icon tmdb">TMDB</span>
+              <span className="integration-text">
+                <span className="setting-title">{t("Enriquecimento TMDB")}</span>
+                <span className="muted small">{t("Controles de enriquecimento de metadados")}</span>
+              </span>
+              <span className="integration-arrow" aria-hidden>›</span>
+            </button>
+            <button className="integration-row" data-service="mdblist" data-testid="mdblist-open" onClick={() => setServicePage("mdblist")}>
+              <span className="integration-icon mdb">M</span>
+              <span className="integration-text">
+                <span className="setting-title">{t("MDBList Ratings")}</span>
+                <span className="muted small">{t("Avaliações externas")}</span>
+              </span>
+              <span className="integration-arrow" aria-hidden>›</span>
+            </button>
+          <Row title={t("Presença no Discord")} description={t("Mostra o que você está assistindo no Discord.")}>
+            <Toggle
+              label={t("Presença no Discord")}
+              checked={draft.discordRpcEnabled}
+              onChange={(v) => {
+                update((x) => ({ ...x, discordRpcEnabled: v }));
+                if (!v) void api.discordActivity(null);
+              }}
+            />
+          </Row>
+          </div>
+          </>
+        ) : effectivePage === "servers" ? (
+          <>
+            <div className="settings-subhead">
+              <button className="ghost" onClick={() => choose("services")}>← {t("Serviços")}</button>
+              <h2>{t("Servidores de mídia")}</h2>
+            </div>
+            <ServersPanel />
+          </>
+        ) : effectivePage === "mdblist" ? (
+          <>
+            <div className="settings-subhead">
+              <button className="ghost" onClick={() => setServicePage("menu")}>← {t("Integrações")}</button>
+              <h2>{t("MDBList Ratings")}</h2>
+              <span className={`save-status ${mdblistStatus}`} role="status" data-testid="mdblist-save-status">
+                {mdblistStatus === "saving" && t("Salvando…")}
+                {mdblistStatus === "saved" && t("✓ Salvo")}
+              </span>
+            </div>
+            {mdblistError && <div className="row-error">{mdblistError}</div>}
+            {!mdblist ? (
+              <div className="muted">{t("Carregando…")}</div>
+            ) : (
+              <div className="settings-group">
+                <Row
+                  title={t("Ativar avaliações externas")}
+                  description={
+                    mdblist.apiKeyFromAccount
+                      ? t("Chave sincronizada da conta Nuvio.")
+                      : mdblist.apiKeyFromOriginal
+                        ? t("Chave do Nuvio original em uso.")
+                        : mdblist.apiKeySet
+                          ? t("Uma chave está configurada.")
+                          : t("Sem chave: as avaliações ficam indisponíveis.")
+                  }
+                >
+                  <Toggle label={t("Ativar avaliações externas")} checked={mdblist.enabled} onChange={(v) => void saveMdblist({ enabled: v })} />
+                </Row>
+                <Row title={t("Chave do MDBList")} description={t("Chave da API do MDBList (mdblist.com).")}>
+                  <span className="tmdb-key">
+                    <input
+                      type="password"
+                      value={mdblistKeyDraft}
+                      placeholder={mdblist.apiKeySet ? "••••••••" : t("Cole a chave")}
+                      aria-label={t("Chave do MDBList")}
+                      onChange={(e) => setMdblistKeyDraft(e.target.value)}
+                    />
+                    <button className="ghost" disabled={!mdblistKeyDraft.trim()} onClick={() => { const key = mdblistKeyDraft.trim(); if (key) { setMdblistKeyDraft(""); void saveMdblist({ apiKey: key }); } }}>
+                      {t("Salvar")}
+                    </button>
+                  </span>
+                </Row>
+                {([
+                  ["useImdb", "IMDb"],
+                  ["useTmdb", "TMDB"],
+                  ["useTomatoes", "Rotten Tomatoes"],
+                  ["useMetacritic", "Metacritic"],
+                  ["useTrakt", "Trakt"],
+                  ["useLetterboxd", "Letterboxd"],
+                  ["useAudience", "Audience"],
+                  ["useMal", "MyAnimeList"],
+                ] as const).map(([key, label]) => (
+                  <Row key={key} title={label}>
+                    <Toggle label={label} checked={mdblist[key]} disabled={!mdblist.enabled} onChange={(v) => void saveMdblist({ [key]: v } as Partial<MdblistSettingsInput>)} />
+                  </Row>
+                ))}
+                <p className="muted small settings-note">{t("As chaves são sincronizadas com a sua conta Nuvio; as avaliações aparecem no ecrã de detalhes.")}</p>
+              </div>
             )}
-            <Row title={t("Endereço de pôster personalizado")} description={t("Ex.: RPDB — https://api.ratingposterdb.com/SUA-CHAVE/imdb/poster-default/{imdb_id}.jpg. Aceita {imdb_id}, {tmdb_id}, {tvdb_id}, {kitsu_id}, {type}, {id}; {x?} é opcional e {a|b} usa o primeiro disponível. Sem o código pedido, fica o pôster do addon.")}>
-              <input
-                className="poster-pattern"
-                spellCheck={false}
-                placeholder="https://…/{imdb_id}.jpg"
-                aria-label={t("Endereço de pôster personalizado")}
-                defaultValue={draft.screens.posterPattern}
-                onBlur={(e) => screen({ posterPattern: e.target.value.trim() })}
-                data-setting="posterPattern"
-              />
-            </Row>
-          </div>
-        )}
+          </>
+        ) : effectivePage === "debrid" ? (
+          <>
+            <div className="settings-subhead">
+              <button className="ghost" onClick={() => choose("services")}>← {t("Serviços")}</button>
+              <h2>{t("Serviços conectados")}</h2>
+              <span className={`save-status ${debridStatus}`} role="status" data-testid="debrid-save-status">
+                {debridStatus === "saving" && t("Salvando…")}
+                {debridStatus === "saved" && t("✓ Salvo")}
+              </span>
+            </div>
+            {debridError && <div className="row-error">{debridError}</div>}
+            {!debrid ? (
+              <div className="muted">{t("Carregando…")}</div>
+            ) : (
+              <div className="settings-group">
+                <Row title={t("Ativar resolução de links")} description={t("Resolve as fontes de debrid para uma ligação direta antes de reproduzir.")}>
+                  <Toggle label={t("Ativar resolução de links")} checked={debrid.enabled} disabled={!debrid.active} onChange={(v) => void saveDebrid({ enabled: v })} />
+                </Row>
+                {debrid.providers.map((provider) => (
+                  <Row
+                    key={provider.id}
+                    title={provider.label}
+                    description={
+                      provider.fromAccount
+                        ? t("Chave sincronizada da conta Nuvio.")
+                        : provider.fromOriginal
+                          ? t("Chave do Nuvio original em uso.")
+                          : provider.connected
+                            ? t("Ligado{account}.", { account: provider.account ? ` · ${provider.account}` : "" })
+                            : t("Sem chave: cole a sua chave de API.")
+                    }
+                  >
+                    <span className="tmdb-key">
+                      <input
+                        type="password"
+                        value={debridDrafts[provider.id] ?? ""}
+                        placeholder={provider.connected ? "••••••••" : t("Cole a chave")}
+                        aria-label={provider.label}
+                        onChange={(e) => setDebridDrafts((drafts) => ({ ...drafts, [provider.id]: e.target.value }))}
+                      />
+                      <button
+                        className="ghost"
+                        disabled={!(debridDrafts[provider.id] ?? "").trim()}
+                        onClick={() => {
+                          const key = (debridDrafts[provider.id] ?? "").trim();
+                          if (!key) return;
+                          setDebridDrafts((drafts) => ({ ...drafts, [provider.id]: "" }));
+                          void saveDebrid({ keys: { [provider.id]: key }, ...(debrid.active ? {} : { active: provider.id }) });
+                        }}
+                      >
+                        {t("Salvar")}
+                      </button>
+                      {provider.connected && debrid.active !== provider.id && (
+                        <button className="ghost" onClick={() => void saveDebrid({ active: provider.id })}>
+                          {t("Usar")}
+                        </button>
+                      )}
+                      {provider.connected && (
+                        <button className="ghost" onClick={() => void saveDebrid({ keys: { [provider.id]: "" }, active: debrid.active === provider.id ? "" : debrid.active })}>
+                          {t("Remover chave")}
+                        </button>
+                      )}
+                      {debrid.active === provider.id && <span className="integration-tag">{t("Em uso")}</span>}
+                    </span>
+                  </Row>
+                ))}
+                <p className="muted small settings-note">{t("As chaves são sincronizadas com a sua conta Nuvio (ProviderCredentialSync) por perfil. O primeiro serviço ligado é usado por padrão.")}</p>
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <div className="settings-subhead">
+              <button className="ghost" onClick={() => setServicePage("menu")}>← {t("Integrações")}</button>
+              <h2>{t("Enriquecimento TMDB")}</h2>
+              <span className={`save-status ${tmdbStatus}`} role="status" data-testid="tmdb-save-status">
+                {tmdbStatus === "saving" && t("Salvando…")}
+                {tmdbStatus === "saved" && t("✓ Salvo")}
+              </span>
+            </div>
+            {tmdbError && <div className="row-error">{tmdbError}</div>}
+            {!tmdb ? (
+              <div className="muted">{t("Carregando…")}</div>
+            ) : (
+              <div className="settings-group">
+                <Row title={t("Ativar enriquecimento TMDB")} description={t("Fontes TMDB nas coleções e “Mais como este”.")}>
+                  <Toggle label={t("Ativar enriquecimento TMDB")} checked={tmdb.enabled} onChange={(v) => void saveTmdb({ enabled: v })} />
+                </Row>
+                <Row
+                  title={t("Chave da API do TMDB")}
+                  description={
+                    tmdb.apiKeyFromAccount
+                      ? t("Chave sincronizada da conta Nuvio.")
+                      : tmdb.apiKeyFromOriginal
+                        ? t("A chave do Nuvio original está em uso.")
+                        : tmdb.apiKeySet
+                        ? t("Uma chave está configurada.")
+                        : t("Sem chave: os recursos TMDB ficam indisponíveis.")
+                  }
+                >
+                  <span className="tmdb-key">
+                    <input
+                      type="password"
+                      value={apiKeyDraft}
+                      placeholder={tmdb.apiKeySet ? "••••••••" : t("Cole a chave")}
+                      aria-label={t("Chave da API do TMDB")}
+                      onChange={(e) => setApiKeyDraft(e.target.value)}
+                    />
+                    <button className="ghost" disabled={!apiKeyDraft.trim()} onClick={() => { const key = apiKeyDraft.trim(); if (key) { setApiKeyDraft(""); void saveTmdb({ apiKey: key }); } }}>
+                      {t("Salvar")}
+                    </button>
+                    {tmdb.apiKeySet && !tmdb.apiKeyFromOriginal && (
+                      <button className="ghost" onClick={() => void saveTmdb({ apiKey: "" })}>{t("Remover")}</button>
+                    )}
+                  </span>
+                </Row>
+                <Row title={t("Idioma preferido")} description={t("Idioma dos títulos e sinopses do TMDB.")}>
+                  <select aria-label={t("Idioma preferido")} value={tmdb.language} onChange={(e) => void saveTmdb({ language: e.target.value })}>
+                    {!TMDB_LANGUAGES.some(([code]) => code === tmdb.language) && <option value={tmdb.language}>{tmdb.language}</option>}
+                    {TMDB_LANGUAGES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+                  </select>
+                </Row>
+                <Row title={t("Imagens (arte)")} description={t("Cartazes, fundos e logotipos do TMDB.")}>
+                  <Toggle label={t("Imagens (arte)")} checked={tmdb.useArtwork} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useArtwork: v })} />
+                </Row>
+                <Row title={t("Informações básicas")} description={t("Título, sinopse, avaliação e géneros.")}>
+                  <Toggle label={t("Informações básicas")} checked={tmdb.useBasicInfo} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useBasicInfo: v })} />
+                </Row>
+                <Row title={t("Detalhes")} description={t("Estado, classificação etária, duração, país e idioma.")}>
+                  <Toggle label={t("Detalhes")} checked={tmdb.useDetails} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useDetails: v })} />
+                </Row>
+                <Row title={t("Elenco e equipa")} description={t("Elenco, realização e argumento do TMDB.")}>
+                  <Toggle label={t("Elenco e equipa")} checked={tmdb.useCredits} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useCredits: v })} />
+                </Row>
+                <Row title={t("Episódios")} description={t("Títulos, sinopses e imagens dos episódios.")}>
+                  <Toggle label={t("Episódios")} checked={tmdb.useEpisodes} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useEpisodes: v })} />
+                </Row>
+                <Row title={t("Trailers")} description={t("Trailers do TMDB no ecrã de detalhes.")}>
+                  <Toggle label={t("Trailers")} checked={tmdb.useTrailers} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useTrailers: v })} />
+                </Row>
+                <Row title={t("Mais como este")} description={t("Recomendações do TMDB no ecrã de detalhes.")}>
+                  <Toggle label={t("Mais como este")} checked={tmdb.useMoreLikeThis} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useMoreLikeThis: v })} />
+                </Row>
+                <Row title={t("Fontes TMDB nas coleções")} description={t("Catálogos TMDB dos folders das coleções do perfil.")}>
+                  <Toggle label={t("Fontes TMDB nas coleções")} checked={tmdb.useCollections} disabled={!tmdb.enabled} onChange={(v) => void saveTmdb({ useCollections: v })} />
+                </Row>
+                <p className="muted small settings-note">{t("Os módulos de produtoras, redes, cartazes de temporada e coleções do TMDB ainda não foram portados.")}</p>
+              </div>
+            )}
+          </>
+        ))}
 
         {section === "data" && (
           <div className="settings-group">
-            <Row title={t("“Quem está assistindo?” ao abrir")} description={t("Com mais de um perfil, pergunta quem vai assistir sempre que o app abre (vale para este computador).")}>
-              <Toggle label={t("“Quem está assistindo?” ao abrir")} checked={chooser} onChange={(v) => { setChooser(v); setChooserOnLaunch(v); }} />
-            </Row>
             <div className="about" data-testid="about">
               <img src="./nuvio-astra-128.png" alt="" width={56} height={56} draggable={false} />
               <div>
@@ -631,15 +900,20 @@ export function Settings() {
                 <div className="muted small">{t("Versão")} {view.appVersion} · {t("Windows x64 · fork do Nuvio Desktop, compatível com seus addons e dados")}</div>
               </div>
             </div>
-            <Row title={t("Idioma da interface")} description={t("Aplicado na hora e salvo na sua conta Nuvio: os outros computadores com o Nuvio Astra abrem no mesmo idioma.")}>
-              <select aria-label={t("Idioma da interface")} data-setting="appLanguage" value={chosenLanguage(draft.player.appLanguage)} onChange={(e) => {
-                const choice = e.target.value as Lang | "device";
-                setDraft((d) => (d ? { ...d, player: { ...d.player, appLanguage: choice === "device" ? "device" : choice === "pt" ? "pt-BR" : choice === "pt-PT" ? "pt" : choice } } : d));
-                void chooseAppLanguage(choice);
-              }}>
-                <option value="device">{t("Idioma do dispositivo")}</option>
+            <Row title={t("Idioma da interface")} description={t("Aplicado imediatamente a todo o aplicativo.")}>
+              <select aria-label={t("Idioma da interface")} value={lang} onChange={(e) => void chooseAppLanguage(e.target.value as Lang)}>
                 {LANGUAGES_UI.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
               </select>
+            </Row>
+            <Row
+              title={t("“Quem está assistindo?” ao abrir")}
+              description={t("Com mais de um perfil, pergunta quem vai assistir sempre que o app abre (vale para este computador).")}
+            >
+              <Toggle
+                label={t("“Quem está assistindo?” ao abrir")}
+                checked={chooser}
+                onChange={(v) => { setChooser(v); setChooserOnLaunch(v); }}
+              />
             </Row>
             <Row title={t("Perfil ativo")} description={t("Cada perfil tem suas próprias configurações, como no Nuvio original.")}>
               <span>{view.profile.name}</span>
@@ -670,18 +944,10 @@ export function Settings() {
         {section === "pending" && (
           <div className="settings-group">
             <p className="muted">{t("Recursos do Nuvio original que o Nuvio Astra ainda não tem. Eles aparecem nas Configurações quando forem adicionados — nenhuma opção fica visível sem funcionar.")}</p>
+            <p className="muted small">{t("Já disponíveis: Trakt e Simkl (com IDs locais), conexão MDBList, retomada pelo serviço escolhido, downloads, embaralhamento, servidores Jellyfin/Emby, editor de coleções, busca nas configurações, seleção automática e regex, fallback, reutilização de link, links externos e YouTube, capítulos, áudio, buffer/cache, Discord, Descobrir na pesquisa, títulos semelhantes, marcar assistidos, estilo e ordenação de Continuar assistindo, MDBList, TMDB, chaves de serviço e TorBox.")}</p>
             <ul className="pending-list">
-              <li><b>{t("Tela de detalhes")}</b> {t("— comentários (dependem do Trakt).")}</li>
-              <li><b>{t("Fontes")}</b> {t("— emblemas personalizados (Fusion).")}</li>
-              <li><b>{t("Próximo episódio")}</b> {t("— tocar sozinho sem escolher a fonte, pré-carregar as fontes e preferir o mesmo grupo de fontes.")}</li>
-              <li><b>{t("Pular introdução e créditos")}</b> {t("— Anime-Skip como serviço extra e envio de novos tempos ao IntroDB (estes dois exigem chave pessoal). Pular com IntroDB e AniSkip já funciona sem chave.")}</li>
-              <li><b>{t("Debrid")}</b> {t("— entrar no TorBox sem copiar a chave e biblioteca na nuvem.")}</li>
-              <li><b>{t("Integrações")}</b> {t("— Trakt.")}</li>
-              <li><b>{t("Servidores de mídia")}</b> {t("— Plex, Jellyfin, Emby e Silo.")}</li>
-              <li><b>{t("Watch Party")}</b> {t("— assistir junto com outras pessoas.")}</li>
-              <li><b>{t("Coleções")}</b> {t("— pastas com listas do Trakt (dependem desse serviço).")}</li>
-              <li><b>{t("Conta e perfis")}</b> {t("— entrar com outro dispositivo (QR), sincronizar chaves de serviços e avatares exclusivos de membros.")}</li>
-              <li><b>{t("Aparência")}</b> {t("— efeito de profundidade dos cards.")}</li>
+              <li><b>{t("Debrid")}</b>{t("— biblioteca na nuvem (os serviços de debrid e a resolução de links já funcionam).")}</li>
+              <li><b>{t("Conta e perfis")}</b>{t("— entrar com outro dispositivo (QR).")}</li>
             </ul>
           </div>
         )}
@@ -797,29 +1063,79 @@ function P2pSection({ settings, update }: { settings: P2pSettings; update(change
 
 // ---------- Início ----------
 
-/** Format of the poster cards (`PosterCardStyleRepository`), synced with the account. */
-function CardRows({ cards, update }: { cards: ProfileSettings["player"]["cards"]; update(cards: ProfileSettings["player"]["cards"]): void }) {
+/** The original's MetaScreenSettings: which details sections appear, their order and look. */
+function DetailsSection({ settings, update }: {
+  settings: MetaScreenSettings;
+  update(change: (s: MetaScreenSettings) => MetaScreenSettings): void;
+}) {
+  const sections = [...settings.sections].sort((a, b) => a.order - b.order);
+  const patch = (change: Partial<MetaScreenSettings>) => update((s) => ({ ...s, ...change }));
+  const setSection = (key: string, enabled: boolean) =>
+    patch({ sections: settings.sections.map((s) => (s.key === key ? { ...s, enabled } : s)) });
+  const move = (index: number, dir: -1 | 1) => {
+    const next = [...sections];
+    const [item] = next.splice(index, 1);
+    next.splice(index + dir, 0, item);
+    patch({ sections: next.map((s, i) => ({ ...s, order: i })) });
+  };
   return (
     <>
-      <Row title={t("Tamanho dos cards")} description={t("Largura dos pôsteres no Início, na pesquisa e na biblioteca.")}>
-        <select aria-label={t("Tamanho dos cards")} data-setting="cardWidth" value={cards.width} onChange={(e) => update({ ...cards, width: Number(e.target.value) })}>
-          {CARD_WIDTHS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
-        </select>
-      </Row>
-      <Row title={t("Cantos dos cards")}>
-        <select aria-label={t("Cantos dos cards")} data-setting="cardRadius" value={cards.radius} onChange={(e) => update({ ...cards, radius: Number(e.target.value) })}>
-          {CARD_RADII.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
-        </select>
-      </Row>
-      <Row title={t("Pôsteres em paisagem")} description={t("Usa a imagem larga do título nos catálogos, quando o addon tiver.")}>
-        <Toggle label={t("Pôsteres em paisagem")} checked={cards.landscape} onChange={(v) => update({ ...cards, landscape: v })} />
-      </Row>
-      <Row title={t("Ocultar nomes")} description={t("Mostra só a imagem nos cards.")}>
-        <Toggle label={t("Ocultar nomes")} checked={cards.hideLabels} onChange={(v) => update({ ...cards, hideLabels: v })} />
-      </Row>
+      <div className="settings-group">
+        <Row title={t("Seções exibidas")} description={t("Escolha e ordene as seções da tela de detalhes.")}>
+          <span className="muted small">{t("A tela de detalhes é atualizada.")}</span>
+        </Row>
+        {sections.map((s, i) => (
+          <div className="setting-row meta-section-row" key={s.key}>
+            <div className="setting-text">
+              <div className="setting-title">{t(metaSectionLabel(s.key))}</div>
+            </div>
+            <div className="setting-control meta-section-controls">
+              <Toggle label={t(metaSectionLabel(s.key))} checked={s.enabled} onChange={(v) => setSection(s.key, v)} />
+              <button className="icon-btn" aria-label={t("Subir")} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+              <button className="icon-btn" aria-label={t("Descer")} disabled={i === sections.length - 1} onClick={() => move(i, 1)}>↓</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <div className="settings-group">
+        <Row title={t("Comentários do Trakt")} description={t("Mostra avaliações da comunidade quando a conta Trakt está conectada.")}>
+          <Toggle label={t("Comentários do Trakt")} checked={settings.traktCommentsEnabled !== false} onChange={(v) => patch({ traktCommentsEnabled: v })} />
+        </Row>
+        <Row title={t("Fundo da tela de detalhes")}>
+          <select aria-label={t("Fundo da tela de detalhes")} value={settings.backgroundMode} onChange={(e) => patch({ backgroundMode: e.target.value })}>
+            <option value="normal">{t("Normal")}</option>
+            <option value="cinematic">{t("Cinematográfico")}</option>
+            <option value="dominant_color">{t("Cor dominante")}</option>
+          </select>
+        </Row>
+        <Row title={t("Cartões de episódio")}>
+          <select aria-label={t("Cartões de episódio")} value={settings.episodeCardStyle} onChange={(e) => patch({ episodeCardStyle: e.target.value })}>
+            <option value="horizontal">{t("Horizontal")}</option>
+            <option value="list">{t("Lista")}</option>
+          </select>
+        </Row>
+        <Row title={t("Desfocar episódios não assistidos")}>
+          <Toggle label={t("Desfocar episódios não assistidos")} checked={settings.blurUnwatchedEpisodes} onChange={(v) => patch({ blurUnwatchedEpisodes: v })} />
+        </Row>
+        <Row title={t("Mostrar avaliações gerais")}>
+          <Toggle label={t("Mostrar avaliações gerais")} checked={settings.showOverallRatings} onChange={(v) => patch({ showOverallRatings: v })} />
+        </Row>
+        <Row title={t("Reproduzir trailer no destaque")}>
+          <Toggle label={t("Reproduzir trailer no destaque")} checked={settings.heroTrailerPlayback} onChange={(v) => patch({ heroTrailerPlayback: v })} />
+        </Row>
+        <Row title={t("Layout em abas")} description={t("Agrupa as seções em abas na tela de detalhes.")}>
+          <Toggle label={t("Layout em abas")} checked={settings.tabLayout} onChange={(v) => patch({ tabLayout: v })} />
+        </Row>
+      </div>
     </>
   );
 }
+
+const META_SECTION_LABELS: Record<string, string> = {
+  actions: "Ações", overview: "Sinopse", episodes: "Episódios", cast: "Elenco", details: "Detalhes",
+  production: "Produção", trailers: "Trailers", comments: "Comentários", collection: "Coleção", moreLikeThis: "Títulos semelhantes",
+};
+function metaSectionLabel(key: string): string { return META_SECTION_LABELS[key] ?? key; }
 
 function HomeSection({ settings, catalogs, update }: {
   settings: ProfileSettings;
@@ -835,6 +1151,9 @@ function HomeSection({ settings, catalogs, update }: {
     return pa - pb || catalogs.indexOf(a) - catalogs.indexOf(b);
   });
   const pref = (c: CatalogChoice) => home.items.find((i) => i.key === c.key);
+  const cw = settings.continueWatching;
+  const setCw = (change: Partial<ContinueWatchingSettings>) =>
+    update((s) => ({ ...s, continueWatching: { ...s.continueWatching, ...change } }), note);
 
   /** Rewrites the preference list in `order`, keeping hero-source flags. Rows not listed now (an
    *  addon that is off or did not answer) keep their saved position, as in the original. */
@@ -868,7 +1187,6 @@ function HomeSection({ settings, catalogs, update }: {
         <Row title={t("Destaque no topo")} description={t("Mostra o título em destaque no início da tela.")}>
           <Toggle label={t("Destaque no topo")} checked={home.heroEnabled} onChange={(v) => update((s) => ({ ...s, home: { ...s.home, heroEnabled: v } }), note)} />
         </Row>
-        <CardRows cards={settings.player.cards} update={(cards) => { applyCardStyle(cards); update((s) => ({ ...s, player: { ...s.player, cards } }), note, 0); }} />
         {home.heroEnabled && (
           <HeroCatalogs home={home} catalogs={ordered} onChange={(heroCatalogs) => update((s) => ({ ...s, home: { ...s.home, heroCatalogs } }), note, 0)} />
         )}
@@ -877,6 +1195,42 @@ function HomeSection({ settings, catalogs, update }: {
         </Row>
         <Row title={t("Ocultar conteúdo ainda não lançado")} description={t("Remove dos catálogos títulos com data de lançamento futura.")}>
           <Toggle label={t("Ocultar conteúdo ainda não lançado")} checked={home.hideUnreleasedContent} onChange={(v) => update((s) => ({ ...s, home: { ...s.home, hideUnreleasedContent: v } }), note)} />
+        </Row>
+      </div>
+      <h2 className="settings-subtitle">{t("Continuar assistindo")}</h2>
+      <div className="settings-group">
+        <Row title={t("Mostrar a seção")} description={t("Esconde a fila de Continuar assistindo na tela Início.")}>
+          <Toggle label={t("Mostrar a seção")} checked={cw.visible} onChange={(v) => setCw({ visible: v })} />
+        </Row>
+        <Row title={t("Estilo dos cartões")}>
+          <select aria-label={t("Estilo dos cartões")} value={cw.style} onChange={(e) => setCw({ style: e.target.value })}>
+            <option value="card">{t("Cartão")}</option>
+            <option value="wide">{t("Largo")}</option>
+            <option value="poster">{t("Pôster")}</option>
+          </select>
+        </Row>
+        <Row title={t("Ordenação")}>
+          <select aria-label={t("Ordenação")} value={cw.sortMode} onChange={(e) => setCw({ sortMode: e.target.value })}>
+            <option value="default">{t("Padrão")}</option>
+            <option value="streaming">{t("Estilo streaming")}</option>
+            <option value="splitUpcoming">{t("Separar próximos episódios")}</option>
+          </select>
+        </Row>
+        <Row title={t("Ao clicar")}>
+          <select aria-label={t("Ao clicar")} value={cw.clickAction} onChange={(e) => setCw({ clickAction: e.target.value })}>
+            <option value="stream">{t("Reproduzir direto")}</option>
+            <option value="details">{t("Abrir detalhes")}</option>
+            <option value="detailsForUpcoming">{t("Detalhes só nos próximos episódios")}</option>
+          </select>
+        </Row>
+        <Row title={t("Aviso ao abrir o app")} description={t("Pergunta se quer continuar assistindo ao iniciar o aplicativo.")}>
+          <Toggle label={t("Aviso ao abrir o app")} checked={cw.showResumePromptOnLaunch} onChange={(v) => setCw({ showResumePromptOnLaunch: v })} />
+        </Row>
+        <Row title={t("Mostrar episódios ainda não exibidos")} description={t("Próximos episódios com data futura na fila.")}>
+          <Toggle label={t("Mostrar episódios ainda não exibidos")} checked={cw.showUnairedNextUp} onChange={(v) => setCw({ showUnairedNextUp: v })} />
+        </Row>
+        <Row title={t("Desfocar próximos episódios")}>
+          <Toggle label={t("Desfocar próximos episódios")} checked={cw.blurNextUp} onChange={(v) => setCw({ blurNextUp: v })} />
         </Row>
       </div>
       <h2 className="settings-subtitle">{t("Catálogos ({shown} de {total} visíveis)", { shown: ordered.filter((c) => pref(c)?.enabled ?? c.enabled).length, total: ordered.length })}</h2>

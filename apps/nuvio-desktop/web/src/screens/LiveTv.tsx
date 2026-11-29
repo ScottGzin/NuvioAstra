@@ -8,11 +8,11 @@ import { api, dataEpoch, errorText, onDataEpoch } from "../api";
 import { AddonPicker } from "../components/AddonPicker";
 import { EpgGuide } from "../components/EpgGuide";
 import { M3uDialog } from "../components/M3uDialog";
-import { MatchesPanel } from "../components/MatchesPanel";
+import { Matches } from "../components/MatchesView";
 import { usePlayer } from "../player/PlayerContext";
 import { PlayerControls } from "../player/PlayerControls";
 import { PlayerSurface } from "../player/PlayerSurface";
-import type { Channel, ChannelList } from "../types";
+import type { Channel, ChannelList, MatchesView } from "../types";
 import { addonLabel, locale, t } from "../i18n";
 import { message } from "../rustErrors";
 
@@ -61,8 +61,21 @@ export function LiveTv() {
   const [resolving, setResolving] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
   const [reloading, setReloading] = useState(false);
+  const [matches, setMatches] = useState<MatchesView | null>(null);
+  const [matchesLoading, setMatchesLoading] = useState(false);
   const [m3u, setM3u] = useState(false);
   const request = useRef(0);
+
+  const loadMatches = async (source: Channel[]) => {
+    setMatchesLoading(true);
+    try {
+      setMatches(await api.liveTvMatches(source, new Date().getTimezoneOffset()));
+    } catch {
+      setMatches(null);
+    } finally {
+      setMatchesLoading(false);
+    }
+  };
 
   useEffect(() => {
     const epoch = dataEpoch();
@@ -73,6 +86,7 @@ export function LiveTv() {
         if (epoch !== dataEpoch()) return; // answer for the previous profile/addons
         channelsCache = l;
         setList(l);
+        void loadMatches(l.channels);
       },
       (e) => setError(errorText(e)),
     );
@@ -94,6 +108,7 @@ export function LiveTv() {
     return addons.length > 0 && known.length === 0 ? null : known;
   }, [addons, addonOptions]);
   // Channels of the chosen addons: categories, counts and favorites are all computed from them.
+  // The M3U playlists' channels already come in `list` (added by Rust under the playlist's name).
   const pool = useMemo(
     () => (list?.channels ?? []).filter((c) => activeAddons === null || activeAddons.includes(c.addonName)),
     [list, activeAddons],
@@ -185,6 +200,7 @@ export function LiveTv() {
       if (epoch !== dataEpoch()) return;
       channelsCache = l;
       setList(l);
+      void loadMatches(l.channels);
     }, () => {});
   };
 
@@ -245,7 +261,13 @@ export function LiveTv() {
 
       {category === MATCHES ? (
         <div className="channel-list">
-          <MatchesPanel channels={list?.channels ?? []} onTune={(c) => void tune(c)} />
+          <Matches
+            data={matches}
+            channels={pool}
+            loading={matchesLoading}
+            onRefresh={() => void loadMatches(pool)}
+            onTune={(channel) => void tune(channel)}
+          />
         </div>
       ) : (
       <div className="channel-list" role="list">

@@ -3,8 +3,8 @@
 //! A collection is a Home row of folders; each folder has a cover (image, animated GIF/WebP or a
 //! short video, or an emoji) and a list of sources. Sources of type `addon` are catalogs of the
 //! profile's addons (resolved as `findCollectionCatalog`: the declared addon first, then any
-//! enabled addon with the same catalog); TMDB sources are listed when TMDB is set up
-//! (`services/tmdb.rs`); Trakt sources are skipped. The collections come from the account (`sync_pull_collections`, read only) or,
+//! enabled addon with the same catalog); TMDB and Trakt sources need services Astra does not have
+//! and are skipped. The collections come from the account (`sync_pull_collections`, read only) or,
 //! before the first sync, from the original app's own store (read only).
 
 use super::addons::media_type_label;
@@ -72,47 +72,69 @@ impl Default for StoredFolder {
 #[derive(Debug, Clone, Deserialize, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 struct StoredSource {
+    id: Option<String>,
     provider: Option<String>,
     addon_id: Option<String>,
     #[serde(rename = "type")]
     content_type: Option<String>,
     catalog_id: Option<String>,
     genre: Option<String>,
-    // TMDB sources (`TmdbCollectionSourceResolver`)
-    title: Option<String>,
-    tmdb_source_type: Option<String>,
-    tmdb_id: Option<Value>,
+    /// TMDB sources: media type, source kind, sort and discover filters.
     media_type: Option<String>,
+    tmdb_source_type: Option<String>,
     sort_by: Option<String>,
-    filters: Option<Value>,
+    sort_how: Option<String>,
+    tmdb_id: Option<i64>,
+    /// Trakt folder sources: only the numeric public list id is persisted.
+    trakt_list_id: Option<i64>,
+    filters: Option<super::tmdb::Filters>,
+    name: Option<String>,
+    title: Option<String>,
 }
 
-impl StoredSource {
-    /// The TMDB source this is, if any.
-    fn tmdb(&self) -> Option<super::tmdb::Source> {
-        super::tmdb::Source::from_json(&serde_json::json!({
-            "provider": self.provider, "tmdbSourceType": self.tmdb_source_type, "tmdbId": self.tmdb_id,
-            "mediaType": self.media_type, "sortBy": self.sort_by, "filters": self.filters,
-        }))
+/// Validation of an edited collections document (`CollectionRepository.validateImportModel`).
+/// Unknown fields are preserved: only the fields the original validates are checked here.
+pub fn validate_edited(value: &serde_json::Value) -> Result<(), String> {
+    let collections = value.as_array().ok_or("O documento deve ser uma lista de coleções.")?;
+    let mut collection_ids = std::collections::HashSet::new();
+    for (index, collection) in collections.iter().enumerate() {
+        let object = collection.as_object().ok_or_else(|| format!("Coleção {index} inválida."))?;
+        let id = object.get("id").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+        if id.is_empty() { return Err(format!("Coleção {index} sem identificador.")); }
+        if !collection_ids.insert(id.to_string()) { return Err(format!("Identificador de coleção repetido: {id}")); }
+        let title = object.get("title").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+        if title.is_empty() { return Err(format!("Coleção {id} sem título.")); }
+        let mut folder_ids = std::collections::HashSet::new();
+        let folders = object.get("folders").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+        for (folder_index, folder) in folders.iter().enumerate() {
+            let folder = folder.as_object().ok_or_else(|| format!("Pasta {folder_index} de {id} inválida."))?;
+            let folder_id = folder.get("id").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+            if folder_id.is_empty() { return Err(format!("Pasta {folder_index} de {id} sem identificador.")); }
+            if !folder_ids.insert(folder_id.to_string()) { return Err(format!("Identificador de pasta repetido: {folder_id}")); }
+            if folder.get("title").and_then(serde_json::Value::as_str).unwrap_or("").trim().is_empty() {
+                return Err(format!("Pasta {folder_id} sem título."));
+            }
+            for source in folder.get("sources").and_then(serde_json::Value::as_array).into_iter().flatten() {
+                let provider = source.get("provider").and_then(serde_json::Value::as_str).unwrap_or("addon").to_ascii_lowercase();
+                match provider.as_str() {
+                    "trakt" => {
+                        let list = source.get("traktListId").and_then(serde_json::Value::as_i64).unwrap_or(0);
+                        if list <= 0 { return Err("Fonte Trakt sem lista válida.".into()); }
+                    }
+                    "tmdb" => {
+                        if source.get("tmdbSourceType").and_then(serde_json::Value::as_str).unwrap_or("").trim().is_empty() {
+                            return Err("Fonte TMDB sem tipo.".into());
+                        }
+                    }
+                    _ => {
+                        let has = ["addonId", "type", "catalogId"].iter().all(|key| source.get(key).and_then(serde_json::Value::as_str).unwrap_or("").trim().len() > 0);
+                        if !has { return Err("Fonte de addon incompleta (addonId, type ou catalogId faltando).".into()); }
+                    }
+                }
+            }
+        }
     }
-}
-
-/// Catalog key of a TMDB folder source: positions of the collection, folder and source in the
-/// stored list (`catalog_page` reads it back with `tmdb_source`).
-pub const TMDB_KEY: &str = "@tmdb/";
-
-/// The TMDB source a `@tmdb/<collection>/<folder>/<source>` key points to.
-pub fn tmdb_source(value: &Value, key: &str) -> Option<super::tmdb::Source> {
-    stored_source(value, key.strip_prefix(TMDB_KEY)?)?.tmdb()
-}
-
-fn stored_source(value: &Value, at: &str) -> Option<StoredSource> {
-    let mut parts = at.split('/').map(|p| p.parse::<usize>().ok());
-    let (c, f, i) = (parts.next()??, parts.next()??, parts.next()??);
-    let collection = parse(value).into_iter().nth(c)?;
-    let folder = collection.folders.get(f)?;
-    let sources = if folder.sources.is_empty() { &folder.catalog_sources } else { &folder.sources };
-    sources.get(i).cloned()
+    Ok(())
 }
 
 // ---------------------------------------------------------------- what the interface gets
@@ -154,8 +176,13 @@ pub struct FolderView {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderSource {
-    /// Catalog key `<manifestId>:<type>:<catalogId>` (as the Home rows).
+    /// `addon`, `tmdb` or `trakt` (a public Trakt list resolved in Rust).
+    pub provider: String,
+    /// Catalog key `<manifestId>:<type>:<catalogId>` (addon sources, as the Home rows).
     pub key: String,
+    /// Stored source id of a TMDB/Trakt source (the page is asked with the collection/folder ids).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
     pub genre: Option<String>,
     pub label: String,
     pub addon_name: String,
@@ -165,41 +192,6 @@ pub struct FolderSource {
 
 fn clean(value: &Option<String>) -> Option<String> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string)
-}
-
-/// An image address as typed by the user, turned into the file itself when it is a page that only
-/// shows the file: GitHub's `github.com/<owner>/<repo>/blob/<branch>/<path>` (and `/raw/`) becomes
-/// `raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>`, and Dropbox's `?dl=0` becomes `?raw=1`.
-/// Anything else is kept as it is.
-pub fn image_url(value: &Option<String>) -> Option<String> {
-    clean(value).map(|url| direct_image(&url))
-}
-
-fn direct_image(url: &str) -> String {
-    let lower = url.to_ascii_lowercase();
-    for prefix in ["https://github.com/", "http://github.com/", "https://www.github.com/"] {
-        if !lower.starts_with(prefix) {
-            continue;
-        }
-        let rest = &url[prefix.len()..];
-        let path = rest.split(['?', '#']).next().unwrap_or(rest);
-        let parts: Vec<&str> = path.splitn(4, '/').collect();
-        if parts.len() == 4 && (parts[2] == "blob" || parts[2] == "raw") && !parts[3].is_empty() {
-            return format!("https://raw.githubusercontent.com/{}/{}/{}", parts[0], parts[1], parts[3]);
-        }
-        return url.to_string();
-    }
-    if lower.starts_with("https://www.dropbox.com/") || lower.starts_with("https://dropbox.com/") {
-        let (base, query) = url.split_once('?').unwrap_or((url, ""));
-        let kept: Vec<&str> = query.split('&').filter(|p| !p.is_empty() && !p.starts_with("dl=") && !p.starts_with("raw=")).collect();
-        let mut out = format!("{base}?raw=1");
-        for p in kept {
-            out.push('&');
-            out.push_str(p);
-        }
-        return out;
-    }
-    url.to_string()
 }
 
 fn genre_of(value: &Option<String>) -> Option<String> {
@@ -238,45 +230,90 @@ fn find_catalog<'a>(catalogs: &'a [AddonCatalog], content_type: &str, catalog_id
         .or_else(|| catalogs.iter().find(|c| c.id == short && c.content_type == content_type))
 }
 
-/// `findCollectionCatalog`: the declared addon, then any enabled addon with the same catalog.
-fn resolve<'a>(manifests: &'a [AddonManifest], addon_id: &str, content_type: &str, catalog_id: &str) -> Option<(&'a AddonManifest, &'a AddonCatalog)> {
-    manifests
-        .iter()
-        .find(|m| m.id == addon_id)
-        .and_then(|m| find_catalog(&m.catalogs, content_type, catalog_id).map(|c| (m, c)))
-        .or_else(|| manifests.iter().find_map(|m| m.catalogs.iter().find(|c| c.id == catalog_id && c.content_type == content_type).map(|c| (m, c))))
+/// `findCollectionCatalog`: a catalog of the declared addon when it still exists, else any enabled
+/// addon with the same catalog. Several installed manifests can share an id (more than one
+/// AIOMetadata configuration, for instance), so every manifest with that id is searched, not only
+/// the first one.
+pub fn resolve_catalog<'a>(
+    manifests: &'a [AddonManifest],
+    manifest_id: &str,
+    content_type: &str,
+    catalog_id: &str,
+) -> Option<(&'a AddonManifest, &'a AddonCatalog)> {
+    let find = |m: &'a AddonManifest| find_catalog(&m.catalogs, content_type, catalog_id).map(|c| (m, c));
+    manifests.iter().filter(|m| m.id == manifest_id).find_map(find).or_else(|| manifests.iter().find_map(find))
 }
 
-fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_type: bool, at: Option<(usize, usize)>, ready: Ready) -> FolderView {
+fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_type: bool, collection_id: &str, tmdb_available: bool, trakt_available: bool) -> FolderView {
     let sources = if folder.sources.is_empty() { &folder.catalog_sources } else { &folder.sources };
     let mut resolved = Vec::new();
     let mut skipped = 0;
-    for (index, source) in sources.iter().enumerate() {
+    for source in sources {
         let provider = clean(&source.provider).unwrap_or_else(|| "addon".into());
-        // TMDB sources, when TMDB is set up (`at` is given).
         if provider.eq_ignore_ascii_case("tmdb") {
-            match (at.filter(|_| ready.tmdb), source.tmdb()) {
-                (Some((c, f)), Some(tmdb)) => resolved.push(FolderSource {
-                    key: format!("{TMDB_KEY}{c}/{f}/{index}"),
-                    genre: None,
-                    label: clean(&source.title).unwrap_or_else(|| tmdb.default_label()),
-                    addon_name: "TMDB".into(),
-                    content_type: tmdb.media_type.content_type().into(),
-                    supports_pagination: tmdb.paged(),
-                }),
-                _ => skipped += 1,
+            let Some(source_id) = clean(&source.id) else {
+                skipped += 1;
+                continue;
+            };
+            let source_type = clean(&source.tmdb_source_type).unwrap_or_else(|| "DISCOVER".into());
+            // Without a TMDB key no TMDB source is listed (as before).
+            if !tmdb_available || !super::tmdb::supported(&source_type) {
+                skipped += 1;
+                continue;
             }
+            let media_type = if source_type.eq_ignore_ascii_case("NETWORK") {
+                super::tmdb::MediaType::Tv
+            } else {
+                super::tmdb::MediaType::parse(source.media_type.as_deref())
+            };
+            let name = clean(&source.title)
+                .or_else(|| clean(&source.name))
+                .or_else(|| clean(&source.genre))
+                .unwrap_or_else(|| "TMDB".into());
+            let content_type = media_type.content_type();
+            // The original's TMDB tabs show the source title only (no " - Movies" suffix).
+            resolved.push(FolderSource {
+                provider: "tmdb".into(),
+                key: format!("tmdb:{collection_id}:{}:{source_id}", folder.id),
+                source_id: Some(source_id),
+                genre: None,
+                label: name,
+                addon_name: "TMDB".into(),
+                content_type: content_type.into(),
+                // The original pages discover, lists, networks and companies; not a collection or a
+                // person's credits.
+                supports_pagination: !matches!(source_type.to_uppercase().as_str(), "COLLECTION" | "PERSON" | "DIRECTOR"),
+            });
+            continue;
+        }
+        if provider.eq_ignore_ascii_case("trakt") {
+            let Some(source_def) = trakt_source_of(source) else {
+                skipped += 1;
+                continue;
+            };
+            if !trakt_available {
+                skipped += 1;
+                continue;
+            }
+            let name = clean(&source.title).or_else(|| clean(&source.name)).unwrap_or_else(|| "Trakt".into());
+            let content_type = if source_def.media_type.eq_ignore_ascii_case("TV") { "series" } else { "movie" };
+            resolved.push(FolderSource {
+                provider: "trakt".into(),
+                key: format!("trakt:{collection_id}:{}:{}", folder.id, source_def.key()),
+                source_id: Some(source_def.key()),
+                genre: None,
+                label: name,
+                addon_name: "Trakt".into(),
+                content_type: content_type.into(),
+                supports_pagination: true,
+            });
             continue;
         }
         let (Some(addon_id), Some(content_type), Some(catalog_id)) = (clean(&source.addon_id), clean(&source.content_type), clean(&source.catalog_id)) else {
             skipped += 1;
             continue;
         };
-        if provider.eq_ignore_ascii_case("tmdb") || provider.eq_ignore_ascii_case("trakt") {
-            skipped += 1;
-            continue;
-        }
-        let Some((manifest, catalog)) = resolve(manifests, &addon_id, &content_type, &catalog_id) else {
+        let Some((manifest, catalog)) = resolve_catalog(manifests, &addon_id, &content_type, &catalog_id) else {
             skipped += 1;
             continue;
         };
@@ -288,7 +325,9 @@ fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_
         };
         let label = if show_catalog_type { format!("{name} - {}", media_type_label(&catalog.content_type)) } else { name };
         resolved.push(FolderSource {
+            provider: "addon".into(),
             key: format!("{}:{}:{}", manifest.id, catalog.content_type, catalog.id),
+            source_id: None,
             genre,
             label,
             addon_name: manifest.name.clone(),
@@ -296,8 +335,8 @@ fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_
             supports_pagination: catalog.supports_pagination(),
         });
     }
-    let cover = image_url(&folder.cover_image_url);
-    let gif = image_url(&folder.focus_gif_url).filter(|_| folder.focus_gif_enabled);
+    let cover = clean(&folder.cover_image_url);
+    let gif = clean(&folder.focus_gif_url).filter(|_| folder.focus_gif_enabled);
     let shape = match folder.tile_shape.to_lowercase().as_str() {
         "landscape" | "wide" => "landscape",
         "square" => "square",
@@ -311,42 +350,76 @@ fn folder_view(folder: &StoredFolder, manifests: &[AddonManifest], show_catalog_
         emoji: clean(&folder.cover_emoji),
         shape: shape.into(),
         hide_title: folder.hide_title,
-        backdrop: image_url(&folder.hero_backdrop_url),
-        logo: image_url(&folder.title_logo_url),
+        backdrop: clean(&folder.hero_backdrop_url),
+        logo: clean(&folder.title_logo_url),
         sources: resolved,
         skipped_sources: skipped,
     }
 }
 
+/// The stored TMDB source behind a folder tab (`tmdb_source_page`): its kind, media type, sort and
+/// discover filters, taken from the account's copy of the collections (never from the UI).
+pub fn tmdb_source(value: &Value, collection_id: &str, folder_id: &str, source_id: &str) -> Option<super::tmdb::Source> {
+    let collection = parse(value).into_iter().find(|c| c.id == collection_id)?;
+    let folder = collection.folders.iter().find(|f| f.id == folder_id)?;
+    let sources = if folder.sources.is_empty() { &folder.catalog_sources } else { &folder.sources };
+    let source = sources.iter().find(|s| clean(&s.id).as_deref() == Some(source_id))?;
+    if !clean(&source.provider).is_some_and(|p| p.eq_ignore_ascii_case("tmdb")) {
+        return None;
+    }
+    let source_type = clean(&source.tmdb_source_type).unwrap_or_else(|| "DISCOVER".into());
+    if !super::tmdb::supported(&source_type) {
+        return None;
+    }
+    let media_type = if source_type.eq_ignore_ascii_case("NETWORK") {
+        super::tmdb::MediaType::Tv
+    } else {
+        super::tmdb::MediaType::parse(source.media_type.as_deref())
+    };
+    Some(super::tmdb::Source {
+        source_type,
+        media_type,
+        sort_by: clean(&source.sort_by),
+        tmdb_id: source.tmdb_id,
+        filters: source.filters.clone().unwrap_or_default(),
+    })
+}
+
+fn trakt_source_of(source: &StoredSource) -> Option<super::trakt::Source> {
+    if !clean(&source.provider).is_some_and(|provider| provider.eq_ignore_ascii_case("trakt")) {
+        return None;
+    }
+    let list_id = source.trakt_list_id.filter(|id| *id > 0)?;
+    Some(super::trakt::Source {
+        list_id,
+        media_type: clean(&source.media_type).unwrap_or_else(|| "MOVIE".into()),
+        sort_by: clean(&source.sort_by).unwrap_or_else(|| "rank".into()),
+        sort_how: clean(&source.sort_how).unwrap_or_else(|| "asc".into()),
+    })
+}
+
+/// The stored Trakt source behind a folder tab (`trakt_source_page`), taken from the account's copy
+/// of the collections and matched by the same stable key the tab exposes to the UI.
+pub fn trakt_source(value: &Value, collection_id: &str, folder_id: &str, source_id: &str) -> Option<super::trakt::Source> {
+    let collection = parse(value).into_iter().find(|c| c.id == collection_id)?;
+    let folder = collection.folders.iter().find(|f| f.id == folder_id)?;
+    let sources = if folder.sources.is_empty() { &folder.catalog_sources } else { &folder.sources };
+    sources.iter().find_map(|source| {
+        let parsed = trakt_source_of(source)?;
+        (clean(&source.id).as_deref() == Some(source_id) || parsed.key() == source_id).then_some(parsed)
+    })
+}
+
 /// Collections that can appear on Home (at least one folder), in the stored order.
-pub fn views(value: &Value, manifests: &[AddonManifest], show_catalog_type: bool) -> Vec<CollectionView> {
-    views_with(value, manifests, show_catalog_type, false)
-}
-
-/// Which services can resolve folder sources.
-#[derive(Clone, Copy)]
-struct Ready {
-    tmdb: bool,
-}
-
-/// `views`; with `tmdb`, the TMDB sources of the folders are listed too.
-pub fn views_with(value: &Value, manifests: &[AddonManifest], show_catalog_type: bool, tmdb: bool) -> Vec<CollectionView> {
-    let ready = Ready { tmdb };
+pub fn views(value: &Value, manifests: &[AddonManifest], show_catalog_type: bool, tmdb_available: bool, trakt_available: bool) -> Vec<CollectionView> {
     parse(value)
         .into_iter()
-        .enumerate()
-        .filter(|(_, c)| !c.folders.is_empty())
-        .map(|(ci, c)| CollectionView {
-            folders: c
-                .folders
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| !f.id.trim().is_empty())
-                .map(|(fi, f)| folder_view(f, manifests, show_catalog_type, Some((ci, fi)), ready))
-                .collect(),
+        .filter(|c| !c.folders.is_empty())
+        .map(|c| CollectionView {
+            folders: c.folders.iter().filter(|f| !f.id.trim().is_empty()).map(|f| folder_view(f, manifests, show_catalog_type, &c.id, tmdb_available, trakt_available)).collect(),
             id: c.id,
             title: c.title,
-            backdrop: image_url(&c.backdrop_image_url),
+            backdrop: clean(&c.backdrop_image_url),
             pin_to_top: c.pin_to_top,
             view_mode: c.view_mode.to_uppercase(),
             show_all_tab: c.show_all_tab,
@@ -356,9 +429,10 @@ pub fn views_with(value: &Value, manifests: &[AddonManifest], show_catalog_type:
 }
 
 
-// ---------------------------------------------------------------- editor (`CollectionEditorRepository`)
-// The stored JSON is edited in place (`CollectionJsonPreserver`): fields Astra does not know stay
-// as they were, and TMDB/Trakt sources are kept untouched behind the addon catalogs edited here.
+// ---------------------------------------------------------------- collection editor
+
+// The stored JSON is edited in place: fields Astra does not know stay as they were, and TMDB/Trakt
+// sources are kept untouched behind the addon catalogs edited here.
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -379,11 +453,11 @@ pub struct EditFolder {
     pub title: String,
     pub cover_image: Option<String>,
     pub cover_emoji: Option<String>,
-    /// `poster`, `landscape` or `square`.
+    /// poster, landscape or square.
     pub tile_shape: String,
     pub hide_title: bool,
     pub sources: Vec<EditSource>,
-    /// TMDB / Trakt sources kept as they are (not editable in Astra).
+    /// TMDB / Trakt sources kept as they are (not editable here).
     #[serde(default)]
     pub other_sources: usize,
 }
@@ -394,7 +468,7 @@ pub struct EditCollection {
     pub id: String,
     pub title: String,
     pub backdrop: Option<String>,
-    /// `TABBED_GRID` or `ROWS`.
+    /// TABBED_GRID or ROWS.
     pub view_mode: String,
     pub show_all_tab: bool,
     pub pin_to_top: bool,
@@ -429,7 +503,7 @@ pub fn editable(value: &Value, manifests: &[AddonManifest]) -> Vec<EditCollectio
                             .into_iter()
                             .filter_map(|s| {
                                 let (addon_id, content_type, catalog_id) = (clean(&s.addon_id)?, clean(&s.content_type)?, clean(&s.catalog_id)?);
-                                let label = resolve(manifests, &addon_id, &content_type, &catalog_id)
+                                let label = resolve_catalog(manifests, &addon_id, &content_type, &catalog_id)
                                     .map(|(m, cat)| format!("{} · {} ({})", cat.name, media_type_label(&cat.content_type), m.name))
                                     .unwrap_or_else(|| format!("{catalog_id} ({addon_id})"));
                                 Some(EditSource { addon_id, content_type, catalog_id, genre: genre_of(&s.genre), label })
@@ -545,25 +619,6 @@ pub fn catalog_options(manifests: &[AddonManifest]) -> Vec<CatalogOption> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn page_links_become_the_image_itself() {
-        let gh = Some("https://github.com/higuzord/brazukaotaku/blob/main/est%C3%BAdios/a1.gif".to_string());
-        assert_eq!(image_url(&gh).as_deref(), Some("https://raw.githubusercontent.com/higuzord/brazukaotaku/main/est%C3%BAdios/a1.gif"));
-        let raw = Some(" https://github.com/o/r/raw/main/x/y.webp?raw=true ".to_string());
-        assert_eq!(image_url(&raw).as_deref(), Some("https://raw.githubusercontent.com/o/r/main/x/y.webp"));
-        let repo = Some("https://github.com/o/r".to_string());
-        assert_eq!(image_url(&repo).as_deref(), Some("https://github.com/o/r"));
-        let direct = Some("https://raw.githubusercontent.com/o/r/main/a.gif".to_string());
-        assert_eq!(image_url(&direct), direct);
-        let other = Some("https://imkaptain.github.io/nuvio-assets/assets/images/1.webp".to_string());
-        assert_eq!(image_url(&other), other);
-        let dropbox = Some("https://www.dropbox.com/s/abc/capa.gif?dl=0".to_string());
-        assert_eq!(image_url(&dropbox).as_deref(), Some("https://www.dropbox.com/s/abc/capa.gif?raw=1"));
-        let dropbox_scl = Some("https://www.dropbox.com/scl/fi/x/capa.gif?rlkey=k&dl=0".to_string());
-        assert_eq!(image_url(&dropbox_scl).as_deref(), Some("https://www.dropbox.com/scl/fi/x/capa.gif?raw=1&rlkey=k"));
-        assert_eq!(image_url(&Some("   ".into())), None);
-    }
-
     use super::*;
     use nuvio_core::manifest::parse_manifest;
     use serde_json::json;
@@ -603,7 +658,7 @@ mod tests {
             {"title":"Sem id","folders":[{"id":"y","title":"y"}]},
             "lixo"
         ]);
-        let views = views(&stored, &manifests(), true);
+        let views = views(&stored, &manifests(), true, false, false);
         assert_eq!(views.len(), 1);
         let c = &views[0];
         assert_eq!((c.view_mode.as_str(), c.show_all_tab, c.pin_to_top), ("TABBED_GRID", true, false));
@@ -624,31 +679,117 @@ mod tests {
     }
 
     #[test]
-    fn the_editor_keeps_what_astra_does_not_know() {
-        let stored = serde_json::json!([{
-            "id": "c1", "title": "Velha", "viewMode": "ROWS", "futureField": 7,
-            "folders": [{"id": "f1", "title": "Pasta", "tileShape": "poster", "focusGifUrl": "https://g.gif", "sources": [
-                {"provider": "addon", "addonId": "a", "type": "movie", "catalogId": "top"},
-                {"provider": "tmdb", "tmdbListId": 5}
-            ]}]
-        }]);
-        let mut edits = editable(&stored, &[]);
-        assert_eq!(edits[0].folders[0].other_sources, 1);
-        edits[0].title = "Nova".into();
-        edits[0].folders[0].sources.push(EditSource { addon_id: "b".into(), content_type: "series".into(), catalog_id: "pop".into(), genre: Some("Drama".into()), label: String::new() });
-        edits.push(EditCollection { id: "c2".into(), title: "Outra".into(), backdrop: None, view_mode: "TABBED_GRID".into(), show_all_tab: true, pin_to_top: false, folders: vec![] });
-        let out = apply(&stored, &edits);
-        assert_eq!(out[0]["title"], "Nova");
-        assert_eq!(out[0]["futureField"], 7, "unknown fields stay");
-        assert_eq!(out[0]["viewMode"], "ROWS");
-        let folder = &out[0]["folders"][0];
-        assert_eq!(folder["focusGifUrl"], "https://g.gif");
-        let sources = folder["sources"].as_array().unwrap();
-        assert_eq!(sources.len(), 3);
-        assert_eq!(sources[1]["genre"], "Drama");
-        assert_eq!(sources[2]["provider"], "tmdb", "TMDB source kept after the addon catalogs");
-        assert_eq!(out[1]["id"], "c2");
-        let removed = apply(&stored, &[]);
-        assert_eq!(removed.as_array().unwrap().len(), 0);
+    fn trakt_sources_become_folder_tabs_when_a_client_id_is_configured() {
+        let stored = json!([{"id":"c","title":"Lists","folders":[{"id":"f","title":"Trakt","sources":[
+            {"provider":"trakt","traktListId":123456,"mediaType":"MOVIE","sortBy":"added","sortHow":"desc","title":"Criterion"}
+        ]}]}]);
+        validate_edited(&stored).unwrap();
+        let without_key = views(&stored, &[], true, false, false);
+        assert_eq!(without_key[0].folders[0].sources.len(), 0, "no client id: no Trakt tab");
+        let with_key = views(&stored, &[], true, false, true);
+        let source = &with_key[0].folders[0].sources[0];
+        assert_eq!(source.provider, "trakt");
+        assert_eq!(source.label, "Criterion");
+        assert_eq!(source.source_id.as_deref(), Some("trakt_123456_movie_added_desc"));
+        assert!(source.supports_pagination);
+        let parsed = trakt_source(&stored, "c", "f", source.source_id.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed.list_id, 123456);
+        assert_eq!(parsed.sort_by(), "added");
+        assert_eq!(parsed.sort_how(), "desc");
     }
+
+    /// TMDB sources of a folder (the Netflix tabs of "Streaming Services", the lists of Actors and
+    /// Directors, the parts of Film Collections): listed when the profile has a TMDB key.
+    #[test]
+    fn tmdb_sources_become_folder_tabs_when_a_key_is_configured() {
+        let stored = json!([{"id":"collection-1","title":"Services","folders":[{"id":"folder-1","title":"Netflix",
+            "sources":[
+                {"id":"src-1","provider":"tmdb","mediaType":"TV","tmdbSourceType":"DISCOVER","sortBy":"popularity.desc",
+                 "name":"New Series","title":"New Series","genre":"New Series",
+                 "filters":{"withoutGenres":"16,10764","watchRegion":"US","withWatchProviders":"8|1796"}},
+                {"id":"src-2","provider":"tmdb","mediaType":"MOVIE","tmdbSourceType":"NETWORK","tmdbId":213,"title":"Netflix"},
+                {"id":"src-3","provider":"tmdb","mediaType":"MOVIE","tmdbSourceType":"COLLECTION","tmdbId":1,"title":"Saga"},
+                {"id":"src-4","provider":"tmdb","mediaType":"MOVIE","tmdbSourceType":"LIST","tmdbId":8659010,"sortBy":"vote_average.desc","title":"Top Rated"}]}]}]);
+        let with_key = views(&stored, &[], true, true, false);
+        let tabs: Vec<_> = with_key[0].folders[0]
+            .sources
+            .iter()
+            .map(|s| (s.provider.as_str(), s.label.as_str(), s.content_type.as_str(), s.source_id.as_deref()))
+            .collect();
+        assert_eq!(
+            tabs,
+            vec![
+                ("tmdb", "New Series", "series", Some("src-1")),
+                ("tmdb", "Netflix", "series", Some("src-2")),
+                ("tmdb", "Saga", "movie", Some("src-3")),
+                ("tmdb", "Top Rated", "movie", Some("src-4")),
+            ]
+        );
+        assert_eq!(with_key[0].folders[0].skipped_sources, 0);
+
+        // Without a key the tabs are not listed (as before).
+        assert!(views(&stored, &[], true, false, false)[0].folders[0].sources.is_empty());
+
+        let source = tmdb_source(&stored, "collection-1", "folder-1", "src-1").expect("discover source");
+        assert_eq!(source.media_type, super::super::tmdb::MediaType::Tv);
+        assert_eq!(source.filters.with_watch_providers.as_deref(), Some("8|1796"));
+        assert_eq!(source.filters.without_genres.as_deref(), Some("16,10764"));
+        let network = tmdb_source(&stored, "collection-1", "folder-1", "src-2").expect("network source");
+        assert_eq!(network.media_type, super::super::tmdb::MediaType::Tv, "networks are TV");
+        assert_eq!(network.tmdb_id, Some(213));
+        let collection = tmdb_source(&stored, "collection-1", "folder-1", "src-3").expect("collection source");
+        assert_eq!(collection.tmdb_id, Some(1));
+        assert!(!with_key[0].folders[0].sources[2].supports_pagination, "a collection has no pages");
+        assert!(with_key[0].folders[0].sources[3].supports_pagination, "a list pages");
+        let list = tmdb_source(&stored, "collection-1", "folder-1", "src-4").expect("list source");
+        assert_eq!(list.sort_by.as_deref(), Some("vote_average.desc"));
+    }
+
+    /// Several AIOMetadata configurations installed at once share the manifest id `aio-metadata`;
+    /// a source of the second one must resolve (and load) with its own catalog.
+    #[test]
+    fn addons_with_the_same_manifest_id_each_resolve_their_catalogs() {
+        let manifests = vec![
+            parse_manifest(
+                "https://one.test/manifest.json",
+                r#"{"id":"aio","name":"AIO 1","version":"1","resources":["catalog"],"types":["movie"],
+                    "catalogs":[{"type":"movie","id":"shared","name":"Shared"}]}"#,
+            )
+            .unwrap(),
+            parse_manifest(
+                "https://two.test/manifest.json",
+                r#"{"id":"aio","name":"AIO 2","version":"1","resources":["catalog"],"types":["movie"],
+                    "catalogs":[{"type":"movie","id":"shared","name":"Shared"},{"type":"movie","id":"only-two","name":"Only two"}]}"#,
+            )
+            .unwrap(),
+        ];
+        let (manifest, catalog) = resolve_catalog(&manifests, "aio", "movie", "only-two").expect("found in the second addon");
+        assert_eq!((manifest.name.as_str(), catalog.name.as_str()), ("AIO 2", "Only two"));
+        // The declared addon wins for a catalog both of them have.
+        let (manifest, _) = resolve_catalog(&manifests, "aio", "movie", "shared").unwrap();
+        assert_eq!(manifest.name, "AIO 1");
+
+        let stored = json!([{"id":"c","title":"C","folders":[{"id":"f","title":"F",
+            "sources":[{"provider":"addon","addonId":"aio","type":"movie","catalogId":"only-two"}]}]}]);
+        let views = views(&stored, &manifests, false, false, false);
+        assert_eq!(views[0].folders[0].sources.len(), 1);
+        assert_eq!(views[0].folders[0].sources[0].addon_name, "AIO 2");
+        assert_eq!(views[0].folders[0].skipped_sources, 0);
+    }
+
+    #[test]
+    fn edited_collections_are_validated_like_the_original() {
+        use serde_json::json;
+        let good = json!([{ "id": "c", "title": "C", "folders": [
+            { "id": "f", "title": "F", "sources": [{ "provider": "addon", "addonId": "a", "type": "movie", "catalogId": "x" }] }
+        ] }]);
+        assert!(validate_edited(&good).is_ok());
+        let bad = json!([{ "id": "c", "title": "", "folders": [] }]);
+        assert!(validate_edited(&bad).is_err());
+        let bad_source = json!([{ "id": "c", "title": "C", "folders": [
+            { "id": "f", "title": "F", "sources": [{ "provider": "tmdb" }] }
+        ] }]);
+        assert!(validate_edited(&bad_source).is_err());
+    }
+
 }

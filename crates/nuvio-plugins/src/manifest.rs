@@ -73,6 +73,7 @@ mod tests {
 
     const MANIFEST_URL: &str = "https://raw.githubusercontent.com/michat88/nuvio-providers/main/manifest.json";
     const MANIFEST: &str = include_str!("../fixtures/michat88-manifest.json");
+    const KISSKH: &str = include_str!("../fixtures/kisskh.js");
 
     #[test]
     fn a_real_nuvio_repository_parses() {
@@ -94,6 +95,18 @@ mod tests {
         let scraper = scraper_from_manifest(MANIFEST_URL, first).unwrap();
         assert_eq!(scraper.repository_url, MANIFEST_URL);
         assert!(scraper.supports_type("tv"));
+    }
+
+    #[test]
+    fn a_real_scraper_shows_the_contract_we_must_support() {
+        // This is the exact shape of the script the original runtime evaluates: CommonJS export,
+        // Promise-based `getStreams(tmdbId, mediaType, seasonNum, episodeNum)`, global `fetch`,
+        // `require('cheerio-without-node-native')`, and a tolerant stream object.
+        assert!(KISSKH.contains("function getStreams(tmdbId, mediaType, seasonNum, episodeNum)"));
+        assert!(KISSKH.contains("module.exports = { getStreams }"));
+        assert!(KISSKH.contains("require("));
+        assert!(KISSKH.contains("fetch("));
+        assert!(KISSKH.contains("headers:"));
     }
 
     #[test]

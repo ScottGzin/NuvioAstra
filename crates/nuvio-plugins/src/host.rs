@@ -61,34 +61,25 @@ fn local_host(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal")
 }
 
-/// End-to-end test builds only (`NUVIO_PLUGINS_ALLOW_LOOPBACK` at compile time): the fake servers
-/// of the tests live on 127.0.0.1. Release builds never set it.
-fn loopback_allowed(ip: IpAddr) -> bool {
-    option_env!("NUVIO_PLUGINS_ALLOW_LOOPBACK").is_some() && ip.is_loopback()
-}
-
-/// Validates a target and returns the public IPs it resolves to. Every address the name resolves
-/// to is checked, and the request is pinned to them (`resolve`), so a second DNS answer cannot
-/// change the destination.
+/// Validates a target and returns the public IPs it resolves to. Uses the same DoH-aware resolver
+/// as addons, so a poisoned DNS answer cannot smuggle a private address past the check.
 pub async fn validate_target(raw: &str) -> Option<(Url, String, Vec<IpAddr>)> {
     let url = Url::parse(raw.trim()).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let host = url.host_str()?.trim_matches(|c| c == '[' || c == ']').to_string();
-    let literal: Option<IpAddr> = host.parse().ok();
-    if local_host(&host) && literal.is_none() {
+    let host = url.host_str()?.to_string();
+    if local_host(&host) {
         return None;
     }
-    let resolved: Vec<IpAddr> = match literal {
-        Some(ip) => vec![ip],
-        None => tokio::net::lookup_host((host.as_str(), url.port_or_known_default().unwrap_or(443))).await.ok()?.map(|addr| addr.ip()).collect(),
-    };
-    // One forbidden answer refuses the whole name (a mixed answer is a rebinding attempt).
-    if resolved.is_empty() || resolved.iter().any(|ip| forbidden_ip(*ip) && !loopback_allowed(*ip)) {
-        return None;
-    }
-    Some((url, host, resolved))
+    let addresses: Vec<IpAddr> = nuvio_core::net::resolve_host(&host)
+        .await
+        .ok()?
+        .into_iter()
+        .map(|addr| addr.ip())
+        .filter(|ip| !forbidden_ip(*ip))
+        .collect();
+    (!addresses.is_empty()).then_some((url, host, addresses))
 }
 
 fn failed_fetch(url: &str, reason: &str) -> String {
@@ -139,7 +130,10 @@ async fn native_fetch(state: SharedHost, raw_url: String, method: String, header
             return Ok(failed_fetch(url.as_str(), "blocked by sandbox"));
         };
         url = validated;
-        let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none());
+        let mut builder = match nuvio_core::net::http_client_builder() {
+            Ok(builder) => builder.redirect(reqwest::redirect::Policy::none()),
+            Err(_) => return Ok(failed_fetch(url.as_str(), "http client unavailable")),
+        };
         for ip in addresses {
             builder = builder.resolve(&host, SocketAddr::new(ip, 0));
         }

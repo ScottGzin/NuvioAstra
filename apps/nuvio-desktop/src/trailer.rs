@@ -5,21 +5,22 @@
 
 use crate::AppState;
 use crate::PlayerInfo;
+use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
-/// "Idioma dos trailers": the trailer of `name` in the chosen language, searched on YouTube when
-/// clicked. `TRAILER_ORIGINAL` when no language is chosen, `TRAILER_NOT_FOUND` when the search has
-/// no fitting video (the UI then plays the addon's trailer, if any).
+/// Resolved trailer URL for the hover preview (no player session is opened).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedTrailer {
+    pub video_url: String,
+    pub audio_url: Option<String>,
+}
+
 #[tauri::command]
-pub async fn trailer_play_localized(app: AppHandle, state: State<'_, AppState>, name: String, year: Option<String>) -> Result<PlayerInfo, String> {
-    let language = state.app_store.profile_settings(state.active_profile()).map(|s| s.trailer.language).unwrap_or_default();
-    if nuvio_core::youtube::trailer_language(&language).is_none() {
-        return Err("TRAILER_ORIGINAL".into());
-    }
-    let year = year.as_deref().map(|y| y.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|y| y.len() == 4);
-    let id = state.youtube.search_trailer(&name, year.as_deref(), &language).await?.ok_or("TRAILER_NOT_FOUND")?;
-    eprintln!("[trailer] {language}: {id}");
-    trailer_play(app, state, id).await
+pub async fn trailer_resolve(state: State<'_, AppState>, key: String) -> Result<ResolvedTrailer, String> {
+    let id = nuvio_core::youtube::video_id(&key).ok_or("Endereço de trailer inválido.")?;
+    let source = state.youtube.resolve(&id).await?;
+    Ok(ResolvedTrailer { video_url: source.video_url, audio_url: source.audio_url })
 }
 
 #[tauri::command]

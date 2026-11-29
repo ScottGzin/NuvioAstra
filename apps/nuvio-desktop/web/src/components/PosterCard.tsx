@@ -1,9 +1,8 @@
-import { memo, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import type { MetaPreview } from "../types";
 import { FavoriteButton } from "./FavoriteButton";
-import { useCardStyle } from "../cardStyle";
-import { customPoster, useScreens } from "../screens";
-import { hideHoverPreview, showHoverPreview } from "./HoverPreview";
+import { HoverPreview } from "./HoverPreview";
+import { ensurePosterPreferences, posterPreferences } from "../posterPreferences";
 import { t } from "../i18n";
 
 interface Props {
@@ -11,6 +10,7 @@ interface Props {
   onOpen(item: MetaPreview): void;
   /** Shows the type label on the art (Library grid). */
   showType?: boolean;
+  eager?: boolean;
 }
 
 export function typeLabel(contentType: string): string {
@@ -22,63 +22,80 @@ export function typeLabel(contentType: string): string {
 }
 
 /** Poster with native lazy loading/decoding: off-screen images are not downloaded. The favorite
- *  heart is a sibling of the card button (no nested buttons).
- *  - Settings → Pôsteres: a custom poster address (falls back to the addon's art if it fails) and
- *    a preview of the title after the mouse rests on the card. */
-export const PosterCard = memo(function PosterCard({ item, onOpen, showType = false }: Props) {
-  const cards = useCardStyle();
-  const screens = useScreens();
-  const [customFailed, setCustomFailed] = useState(false);
-  const timer = useRef(0);
-  const wide = cards.landscape && item.posterShape !== "Square" && !!(item.landscapePoster ?? item.banner);
-  const shape = item.posterShape === "Landscape" || wide ? "landscape" : item.posterShape === "Square" ? "square" : "poster";
-  const original = shape === "landscape" ? item.landscapePoster ?? (wide ? item.banner : null) ?? item.poster : item.poster;
-  const custom = !customFailed && screens.posterPattern ? customPoster(screens.posterPattern, item, shape) : null;
-  const image = custom ?? original;
-  const enter = (e: React.MouseEvent<HTMLButtonElement>) => {
-    if (!screens.hoverPreview) return;
-    const target = e.currentTarget;
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => {
-      const art = target.querySelector(".card-art") ?? target;
-      showHoverPreview(item, art, () => {
-        window.clearTimeout(timer.current);
-        onOpen(item);
-      });
-    }, screens.hoverDelayMs);
+ *  heart is a sibling of the card button (no nested buttons). */
+export const PosterCard = memo(function PosterCard({ item, onOpen, showType = false, eager = false }: Props) {
+  const shape = item.posterShape === "Landscape" ? "landscape" : item.posterShape === "Square" ? "square" : "poster";
+  const primary = shape === "landscape" ? item.landscapePoster ?? item.poster : item.poster;
+  const fallbackUrl = shape === "landscape" ? item.rawLandscapePosterUrl ?? item.rawPosterUrl : item.rawPosterUrl;
+  const [imageStep, setImageStep] = useState(0);
+  const image = imageStep === 0 ? primary : imageStep === 1 ? fallbackUrl : null;
+  const [preview, setPreview] = useState(false);
+  const [previewHovered, setPreviewHovered] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const openTimer = useRef(0);
+  const closeTimer = useRef(0);
+  const dismissed = useRef(false);
+
+  useEffect(() => {
+    void ensurePosterPreferences();
+    setImageStep(0);
+    return () => { window.clearTimeout(openTimer.current); window.clearTimeout(closeTimer.current); };
+  }, [primary, fallbackUrl]);
+
+  const scheduleOpen = () => {
+    if (!posterPreferences().hoverPreviewEnabled) return;
+    dismissed.current = false;
+    window.clearTimeout(closeTimer.current);
+    window.clearTimeout(openTimer.current);
+    openTimer.current = window.setTimeout(() => setPreview(true), posterPreferences().hoverPreviewDelayMs);
   };
-  const leave = (e?: React.MouseEvent) => {
-    // The preview opened over this card: the pointer is now on it, the card is still "hovered".
-    if ((e?.relatedTarget as Element | null)?.closest?.(".hover-preview")) return;
-    window.clearTimeout(timer.current);
-    hideHoverPreview(item.id);
+  const scheduleClose = () => {
+    window.clearTimeout(openTimer.current);
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => {
+      if (!previewHovered) setPreview(false);
+    }, 120);
   };
+  const previewHover = (hovered: boolean) => {
+    setPreviewHovered(hovered);
+    if (hovered) window.clearTimeout(closeTimer.current);
+    else scheduleClose();
+  };
+  const dismiss = () => {
+    dismissed.current = true;
+    setPreview(false);
+  };
+
   return (
     <div className={`card-wrap ${shape}`}>
       <button
+        ref={anchor}
         className={`card ${shape}`}
-        onClick={() => {
-          leave();
-          onOpen(item);
-        }}
-        onMouseEnter={enter}
-        onMouseLeave={leave}
-        title={screens.hoverPreview ? undefined : item.name}
+        onClick={() => onOpen(item)}
+        onPointerEnter={scheduleOpen}
+        onPointerLeave={() => { if (!previewHovered) scheduleClose(); }}
+        onFocus={(event) => { if (event.currentTarget.matches(":focus-visible")) scheduleOpen(); }}
+        onBlur={() => { if (!previewHovered) scheduleClose(); }}
+        title={item.name}
         data-id={item.id}
         data-content-type={item.contentType}
       >
         <div className="card-art">
-          {image ? (
-            <img src={image} alt="" loading="lazy" decoding="async" draggable={false} onError={custom ? () => setCustomFailed(true) : undefined} data-custom={custom ? "" : undefined} />
-          ) : (
-            <span className="card-fallback">{item.name}</span>
-          )}
+          {image ? <img src={image} alt="" loading="eager" decoding="async" fetchPriority={eager ? "high" : "auto"} draggable={false} onError={() => setImageStep((step) => Math.min(2, step + 1))} /> : <span className="card-fallback">{item.name}</span>}
           {showType && <span className="card-type">{typeLabel(item.contentType)}</span>}
         </div>
         <div className="card-title">{item.name}</div>
         {item.releaseInfo && <div className="card-sub">{item.releaseInfo}</div>}
       </button>
       <FavoriteButton item={item} />
+      {preview && (
+        <HoverPreview
+          item={item}
+          anchor={anchor.current}
+          onHover={previewHover}
+          onDismiss={dismiss}
+        />
+      )}
     </div>
   );
 });
