@@ -165,6 +165,11 @@ export function EnhanceMenu({ snapshot }: { snapshot: PlayerSnapshot }) {
                     onClick={() => {
                       setLevel(option.value);
                       void api.playerCommand({ type: "setEnhancement", enhancement: option.value });
+                      // "Desligado" turns all of Anime4K off, its effects too (they would otherwise
+                      // keep the picture looking the same); the colors stay as chosen.
+                      if (option.value === "off" && (picture.denoise || picture.deblur || picture.thin || picture.darken)) {
+                        change({ ...picture, denoise: 0, deblur: 0, thin: 0, darken: 0 });
+                      }
                     }}
                   >
                     <b>{t(option.label)}</b>

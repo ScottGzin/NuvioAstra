@@ -298,8 +298,9 @@ export const api = {
   profileSwitch: (index: number) => changed("profile", invoke<ProfilesView>("profile_switch", { index })),
   profileCreate: (name: string, color: string, usesPrimaryAddons: boolean) => invoke<ProfilesView>("profile_create", { name, color, usesPrimaryAddons }),
   /** `avatarId`: an id of the account's catalog, "" for color and initial, undefined to keep it. */
-  profileUpdate: (index: number, name: string, color: string, usesPrimaryAddons: boolean, avatarId?: string) =>
-    changed("profile", invoke<ProfilesView>("profile_update", { index, name, color, usesPrimaryAddons, avatarId: avatarId ?? null })),
+  /** `avatarUrl`: the profile's own picture by address ("" removes it); left out = unchanged. */
+  profileUpdate: (index: number, name: string, color: string, usesPrimaryAddons: boolean, avatarId?: string, avatarUrl?: string, addonsChanged = false) =>
+    changed(addonsChanged ? "addons" : "profile", invoke<ProfilesView>("profile_update", { index, name, color, usesPrimaryAddons, avatarId: avatarId ?? null, avatarUrl: avatarUrl ?? null })),
   /** Validates a profile's PIN in Rust (account, or the offline hash) before opening it. */
   profileUnlock: (index: number, pin: string) => invoke<PinResult>("profile_unlock", { index, pin }),
   profilePinSet: (index: number, pin: string, currentPin: string | null) => invoke<ProfilesView>("profile_pin_set", { index, pin, currentPin }),

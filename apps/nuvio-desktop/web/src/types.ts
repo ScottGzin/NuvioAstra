@@ -4,6 +4,8 @@ import { t } from "./i18n";
 
 export interface ProfileInfo {
   index: number; name: string; avatarId: string | null; avatarColorHex: string; usesPrimaryAddons: boolean;
+  /** The profile's own picture from the Nuvio app (may be an animated GIF); wins over `avatarId`. */
+  avatarUrl?: string | null;
   /** Protected by a PIN set with the Nuvio account. */
   pinEnabled: boolean;
 }

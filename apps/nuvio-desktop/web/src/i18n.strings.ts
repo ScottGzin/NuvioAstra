@@ -45682,4 +45682,8 @@ export const STRINGS: Record<string, Partial<Record<Lang, string>>> = {
   "Addons de programação": { "en": "Plugins", "pt-PT": "Addons de programação", "ar": "الإضافات البرمجية" },
   "Plugins": { "en": "Plugins", "pt-PT": "Plugins", "ar": "الإضافات البرمجية" },
 
+  "Foto por link (imagem ou GIF)": { "en": "Picture by link (image or GIF)", "pt-PT": "Foto por link (imagem ou GIF)", "ar": "صورة عبر رابط (صورة أو GIF)" },
+  "Use um link começando com http:// ou https://.": { "en": "Use a link starting with http:// or https://.", "pt-PT": "Use um link começando com http:// ou https://.", "ar": "استخدم رابطًا يبدأ بـ http:// أو https://." },
+  "Foto do perfil": { "en": "Profile picture", "pt-PT": "Foto do perfil", "ar": "صورة الملف الشخصي" },
+
 };
