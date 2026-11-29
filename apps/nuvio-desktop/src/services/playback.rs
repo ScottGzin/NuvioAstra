@@ -268,7 +268,13 @@ pub fn select_tracks_when_loaded(
                 if let Some(id) = a.filter(|id| s.aid.as_deref() != Some(id)) {
                     execute(PlayerCommand::SetAudioTrack { id });
                 }
-                if let Some(id) = sub.filter(|id| s.sid.as_deref().unwrap_or("no") != id) {
+                // A subtitle the user already added (an addon's) is never turned off or replaced.
+                let chosen_by_user = s
+                    .sid
+                    .as_deref()
+                    .and_then(|sid| s.tracks.iter().find(|t| t.kind == "sub" && t.id.to_string() == sid))
+                    .is_some_and(|t| t.external);
+                if let Some(id) = sub.filter(|id| !chosen_by_user && s.sid.as_deref().unwrap_or("no") != id) {
                     execute(PlayerCommand::SetSubtitleTrack { id });
                 }
                 return;

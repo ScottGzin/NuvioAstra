@@ -1906,3 +1906,16 @@ button.company-logo:hover, button.company-logo:focus-visible { box-shadow: 0 0 0
   background: var(--surface); color: var(--text); font: inherit; outline: none;
 }
 .picture-link-row input:focus { border-color: var(--accent); }
+
+
+/* Subtitle sync by ear: progress bar and its compact pill over the video */
+.pc-ear { margin-top: 8px; padding: 10px 12px; border-radius: 12px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.08); display: grid; gap: 7px; }
+.pc-ear-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12.5px; color: #e9edf5; }
+.pc-ear-percent { font-variant-numeric: tabular-nums; color: #aab4c8; }
+.pc-ear-track { height: 6px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; }
+.pc-ear-fill { height: 100%; border-radius: inherit; background: linear-gradient(90deg, #6aa8ff, #9b7bff); transition: width .25s ease; }
+.pc-ear-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pc-ear-foot small { font-size: 11px; color: #8b95a9; }
+.pc-ear-cancel { flex: none; padding: 5px 12px; }
+.pc-ear-compact { position: absolute; bottom: 96px; inset-inline-end: 24px; z-index: 30; width: 250px; margin: 0; background: rgba(16,19,28,.92); backdrop-filter: blur(10px); pointer-events: none; animation: pc-ear-in .2s ease; }
+@keyframes pc-ear-in { from { opacity: 0; transform: translateY(4px); } }

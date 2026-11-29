@@ -1,5 +1,6 @@
 //! Automatic subtitle sync by ear: align a downloaded subtitle file with when people speak in a
-//! video that has no subtitles of its own. Port of VyseTV's `sound_sync.dart`.
+//! video that has no subtitles of its own. Contributed by aelrased (pull request #6), after the
+//! approach of VyseTV's `sound_sync.dart`.
 //!
 //! A `Heard` spot is 10 ms speech flags (1/0) decoded from a short stretch of the film's sound
 //! (`voice_activity::detect_speech`). The file's lines are turned into a line-or-not signal at the
@@ -304,6 +305,111 @@ pub fn fit_to_speech(spots: &[Heard], file: &[(f64, f64)]) -> Option<AudioMatch>
     })
 }
 
+/// How far a subtitle may be off when it is placed by ear, either way.
+const LISTEN_REACH: usize = 90; // seconds
+/// Clear: the best place stands this many standard deviations above all the other places. Measured
+/// on real and test sound: right answers reach 5 to 16, coincidences (a subtitle of another film,
+/// too little speech yet) stay under 4.5.
+const LISTEN_CLEAR: f64 = 5.0;
+
+/// Progressive sync by ear for real films. Stretches heard one after another (from where the user
+/// is watching) add up their evidence; the answer comes once the best place clearly stands out,
+/// stayed the same with the last stretch and most stretches back it on their own. Built on a real
+/// TV episode (speech under music and effects, a dub whose timing drifts a few seconds along the
+/// episode): one short stretch on its own is right only about half the time. When the sound never
+/// makes it clear, there is no answer: a wrong delay is worse than none.
+pub struct Listener {
+    lines: Vec<(f64, f64)>,
+    heard: Vec<Heard>,
+    /// Per frame rate in `SCALES`: the sum of each stretch's correlation at every shift.
+    sums: Vec<Vec<f64>>,
+    /// Each stretch's own correlation, per frame rate and shift (to see that most of them agree).
+    own: Vec<Vec<Vec<f64>>>,
+    last: Option<(usize, usize)>,
+    /// What the last decision looked like (for the log).
+    pub detail: String,
+}
+
+impl Listener {
+    pub fn new(lines: Vec<(f64, f64)>) -> Self {
+        Self { lines, heard: Vec::new(), sums: vec![vec![0.0; 2 * LISTEN_REACH * TENTHS + 1]; SCALES.len()], own: Vec::new(), last: None, detail: String::new() }
+    }
+
+    /// Stretches that counted (those with some speech in them).
+    pub fn heard(&self) -> usize {
+        self.heard.len()
+    }
+
+    /// Adds one stretch; `Some` once the place is clear.
+    pub fn add(&mut self, spot: Heard) -> Option<AudioMatch> {
+        let speaking = spot.speech.iter().filter(|x| **x > 0).count() as f64 / spot.speech.len().max(1) as f64;
+        if spot.speech.len() < 500 || !(0.05..=0.97).contains(&speaking) || self.lines.is_empty() {
+            return None; // silence, or sound that is speech all through: nothing to place it by
+        }
+        let v = tenths(&spot.speech);
+        let n = v.len();
+        let reach = LISTEN_REACH * TENTHS;
+        let b0 = (spot.start * TENTHS as f64).round() as isize;
+        let from = (b0 - reach as isize) as f64 / TENTHS as f64;
+        let mut mine = vec![vec![0.0; 2 * reach + 1]; SCALES.len()];
+        for (index, scale) in SCALES.iter().enumerate() {
+            let lines = covered(&self.lines, *scale, from, n + 2 * reach, TENTHS);
+            for lag in 0..=2 * reach {
+                let start = 2 * reach - lag;
+                mine[index][lag] = pearson(&v, &lines[start..start + n]);
+                self.sums[index][lag] += mine[index][lag];
+            }
+        }
+        self.own.push(mine);
+        self.heard.push(spot);
+        let count = self.heard.len() as f64;
+        // The best frame rate: the file's own (1.0) unless another is clearly better, which takes
+        // more evidence (seven rates are more chances for a coincidence).
+        let mut best: Option<(usize, usize, f64)> = None;
+        for (index, sum) in self.sums.iter().enumerate() {
+            let top = (0..sum.len()).max_by(|a, b| sum[*a].total_cmp(&sum[*b])).unwrap_or(0);
+            let r = sum[top] / count;
+            let better = match best {
+                None => true,
+                Some((_, _, b)) => self.heard.len() >= 3 && r > b + 0.05,
+            };
+            if better {
+                best = Some((index, top, r));
+            }
+        }
+        let (index, top, r) = best?;
+        let sum = &self.sums[index];
+        let rest: Vec<f64> = sum.iter().enumerate().filter(|(i, _)| (*i as isize - top as isize).abs() > 25).map(|(_, x)| *x / count).collect();
+        let elsewhere = rest.iter().copied().fold(-1.0f64, f64::max);
+        // How far the best place stands out from all the others, in standard deviations.
+        let mean = rest.iter().sum::<f64>() / rest.len().max(1) as f64;
+        let spread = (rest.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / rest.len().max(1) as f64).sqrt();
+        let z = if spread > 0.0 { (r - mean) / spread } else { 0.0 };
+        let steady = self.last.is_some_and(|(i, t)| i == index && (t as isize - top as isize).abs() <= 3);
+        self.last = Some((index, top));
+        // Most stretches must find speech there on their own (near the place: the timing of a dub
+        // drifts a little): a coincidence is carried by one or two of them.
+        let backing = self
+            .own
+            .iter()
+            .filter(|mine| (top.saturating_sub(10)..=(top + 10).min(2 * reach)).any(|lag| mine[index][lag] >= 0.08))
+            .count();
+        let backed = backing * 4 >= self.heard.len() * 3;
+        self.detail = format!(
+            "{} stretches: rate {:.5}, shift {:+.1} s, r {r:.3}, elsewhere {elsewhere:.3}, z {z:.1}, backed by {backing}",
+            self.heard.len(),
+            SCALES[index],
+            (top as isize - reach as isize) as f64 / TENTHS as f64
+        );
+        if self.heard.len() < 3 || !steady || !backed || r < 0.1 || z < LISTEN_CLEAR {
+            return None;
+        }
+        let scale = SCALES[index];
+        let shift = fine(&self.heard, &self.lines, scale, (top as isize - reach as isize) as f64 / TENTHS as f64);
+        Some(AudioMatch { scale, shift, score: r, elsewhere, agree: self.heard.len() })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,5 +450,96 @@ mod tests {
         }
         let found = fit_to_speech(&spots, &file).expect("a clear shift must be found");
         assert!((found.shift - 2.5).abs() < 0.15, "shift {}", found.shift);
+    }
+    /// A file made for 25 fps played on a 23.976 fps video: the speed is found along with the
+    /// shift, so the lines stay in time to the end instead of drifting.
+    #[test]
+    fn finds_a_frame_rate_change_and_its_shift() {
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut file = Vec::new();
+        let mut at = 5.0;
+        while at < 2400.0 {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            at += 0.6 + ((seed >> 33) % 2400) as f64 / 1000.0;
+            let end = at + 0.5 + ((seed >> 11) % 1800) as f64 / 1000.0;
+            file.push((at, end));
+            at = end;
+        }
+        let scale = 25.0 / 23.976;
+        let shift = -1.8;
+        let mut spots = Vec::new();
+        for start in [400.0, 1100.0, 1800.0] {
+            let mut speech = vec![0u8; 4500];
+            for (a, b) in &file {
+                let from = ((a * scale + shift - start) * 100.0).round() as isize;
+                let to = ((b * scale + shift - start) * 100.0).round() as isize;
+                for idx in from.max(0)..to.min(speech.len() as isize) {
+                    speech[idx as usize] = 1;
+                }
+            }
+            spots.push(Heard { start, speech });
+        }
+        let found = fit_to_speech(&spots, &file).expect("a clear match must be found");
+        assert!((found.scale - scale).abs() < 1e-9, "scale {}", found.scale);
+        assert!((found.shift - shift).abs() < 0.15, "shift {}", found.shift);
+    }
+
+    fn irregular_lines(seed: u64, until: f64) -> Vec<(f64, f64)> {
+        let mut seed = seed;
+        let mut file = Vec::new();
+        let mut at = 5.0;
+        while at < until {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            at += 0.6 + ((seed >> 33) % 2400) as f64 / 1000.0;
+            let end = at + 0.5 + ((seed >> 11) % 1800) as f64 / 1000.0;
+            file.push((at, end));
+            at = end;
+        }
+        file
+    }
+
+    fn stretch(lines: &[(f64, f64)], start: f64, scale: f64, shift: f64) -> Heard {
+        let mut speech = vec![0u8; 3000];
+        for (a, b) in lines {
+            let from = ((a * scale + shift - start) * 100.0).round() as isize;
+            let to = ((b * scale + shift - start) * 100.0).round() as isize;
+            for idx in from.max(0)..to.min(speech.len() as isize) {
+                speech[idx as usize] = 1;
+            }
+        }
+        Heard { start, speech }
+    }
+
+    /// Stretches one after another add up; the answer needs three of them and a clear place.
+    #[test]
+    fn listener_finds_the_place_from_stretches_in_a_row() {
+        let file = irregular_lines(0x9e37_79b9_7f4a_7c15, 2400.0);
+        let mut listener = Listener::new(file.clone());
+        let mut found = None;
+        for k in 0..10 {
+            found = listener.add(stretch(&file, 600.0 + 30.0 * k as f64, 1.0, 3.4));
+            if found.is_some() {
+                assert!(k >= 2, "answered after {} stretches", k + 1);
+                break;
+            }
+        }
+        let found = found.expect("a clear place");
+        assert_eq!(found.scale, 1.0);
+        assert!((found.shift - 3.4).abs() < 0.1, "shift {}", found.shift);
+    }
+
+    /// The speech of another film never gives an answer.
+    #[test]
+    fn listener_refuses_another_film() {
+        let film = irregular_lines(0x2545_f491_4f6c_dd1d, 2400.0);
+        let file = irregular_lines(0x1234_5678_9abc_def1, 2400.0);
+        let mut listener = Listener::new(file);
+        for k in 0..10 {
+            assert!(listener.add(stretch(&film, 600.0 + 30.0 * k as f64, 1.0, 0.0)).is_none(), "{}", listener.detail);
+        }
     }
 }

@@ -646,6 +646,8 @@ fn main() {
             watching::player_subtitles,
             watching::player_subtitle_load,
             watching::player_subtitle_autosync,
+            watching::player_subtitle_sync_audio,
+            watching::player_subtitle_sync_cancel,
             watching::player_subtitle_style,
             watching::player_moments,
             api::library_next_up,

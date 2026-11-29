@@ -382,7 +382,12 @@ export interface M3uPlaylist {
 export interface Chapter { time: number; title: string }
 export interface SubtitleOption { index: number; source: string; language: string; title: string }
 export interface SubtitleList { options: SubtitleOption[]; addons: number; failed: number }
-export interface AutoSyncStatus { status: "applied" | "no-match" | "not-applicable" | "disabled" | "busy"; offsetMs: number | null; references: number }
+export interface AutoSyncStatus {
+  status: "applied" | "applied-by-ear" | "no-reference" | "no-match" | "not-addon" | "no-subtitle" | "cancelled" | "busy" | "unavailable" | "disabled" | "not-applicable";
+  offsetMs: number | null;
+  speed: number | null;
+  references: number;
+}
 export interface Moment {
   kind: "intro" | "recap" | "outro" | "movie-credits" | "post-credits";
   start: number; end: number; target: number; toPostCredits: boolean; auto: boolean;
@@ -395,7 +400,7 @@ export interface Track {
 export interface PlayerSnapshot {
   session: number; loaded: boolean; ended: boolean; paused: boolean; buffering: boolean;
   timePos: number; duration: number; cacheSeconds: number; volume: number; mute: boolean; speed: number;
-  subDelayMs: number; audioDelayMs: number; subVisible: boolean; hwdecCurrent: string | null;
+  subDelayMs: number; subSpeed: number; audioDelayMs: number; subVisible: boolean; hwdecCurrent: string | null;
   videoCodec: string | null; width: number; height: number; fps: number; droppedFrames: number;
   decoderDroppedFrames: number; displayFps: number; displayRate: number; displaySync: boolean; delayedFrames: number;
   aid: string | null; sid: string | null; tracks: Track[]; chapters: Chapter[];
@@ -413,6 +418,7 @@ export type PlayerCommand =
   | { type: "setAudioTrack"; id: string }
   | { type: "setSubtitleTrack"; id: string }
   | { type: "setSubtitleDelay"; ms: number }
+  | { type: "setSubtitleSpeed"; speed: number }
   | { type: "setSubtitleVisible"; visible: boolean }
   | { type: "setAudioDelay"; ms: number }
   | { type: "setResizeMode"; mode: ResizeMode }

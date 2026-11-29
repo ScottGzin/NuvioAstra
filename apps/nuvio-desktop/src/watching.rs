@@ -10,8 +10,9 @@ use nuvio_player::PlayerCommand;
 use nuvio_store::library::PlaybackItem;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub struct Playing {
     session: u64,
@@ -31,6 +32,8 @@ pub struct Playing {
     selected: Mutex<Option<usize>>,
     /// One sync at a time per playback.
     syncing: tokio::sync::Mutex<()>,
+    /// Cancel flag of a sync by ear under way.
+    ear: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 /// Outcome of a subtitle auto-sync run, shown in the subtitle menu.
@@ -39,13 +42,38 @@ pub struct Playing {
 pub struct AutoSyncStatus {
     pub status: &'static str,
     pub offset_ms: Option<i64>,
+    /// Subtitle speed applied (1 = same frame rate).
+    pub speed: Option<f64>,
     pub references: usize,
 }
 
 impl AutoSyncStatus {
     fn of(status: &'static str) -> Self {
-        Self { status, offset_ms: None, references: 0 }
+        Self { status, offset_ms: None, speed: None, references: 0 }
     }
+}
+
+/// Applies `film = file x speed + delay`. A delay past the player's limit falls back to
+/// `fallback_ms` (the equivalent shift in the middle of the file) at normal speed.
+fn apply_timing(state: &AppState, playing: &Playing, delay_ms: i64, speed: f64, fallback_ms: i64) -> Result<(i64, f64), String> {
+    let limit = nuvio_player::player::SUBTITLE_DELAY_LIMIT_MS;
+    let other_rate = speed.is_finite() && (speed - 1.0).abs() > 1e-6;
+    let (delay_ms, speed) = if !other_rate {
+        (delay_ms, 1.0)
+    } else if delay_ms.abs() <= limit {
+        (delay_ms, speed)
+    } else {
+        (fallback_ms, 1.0)
+    };
+    let delay_ms = delay_ms.clamp(-limit, limit);
+    state.with_player(|p| {
+        if p.snapshot().session != playing.session {
+            return Err("this playback has ended".into());
+        }
+        p.execute(&PlayerCommand::SetSubtitleSpeed { speed }).map_err(|e| e.to_string())?;
+        p.execute(&PlayerCommand::SetSubtitleDelay { ms: delay_ms }).map_err(|e| e.to_string())
+    })?;
+    Ok((delay_ms, speed))
 }
 
 impl Playing {
@@ -73,6 +101,7 @@ impl Playing {
             segments: tokio::sync::OnceCell::new(),
             selected: Mutex::new(None),
             syncing: tokio::sync::Mutex::new(()),
+            ear: Mutex::new(None),
         }
     }
 }
@@ -180,33 +209,6 @@ async fn cues_of(client: &nuvio_core::client::AddonClient, url: &str, name: &str
     Ok(parse_cues(&String::from_utf8_lossy(&bytes), url))
 }
 
-/// Aligns the chosen subtitle with the speech heard in the film itself. The decoder and the
-/// correlation run off the async runtime: mpv listens to a few short stretches faster than playback.
-async fn by_ear(
-    state: &AppState,
-    session: u64,
-    target: &[nuvio_core::autosync::SyncCue],
-    duration: f64,
-    now: f64,
-    url: &str,
-    headers: &BTreeMap<String, String>,
-) -> Result<AutoSyncStatus, String> {
-    let url = url.to_string();
-    let headers: Vec<(String, String)> = headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-    let cues = target.to_vec();
-    let found = tokio::task::spawn_blocking(move || crate::audio_sync::sync_by_ear(&url, &headers, &cues, duration, now))
-        .await
-        .ok()
-        .flatten();
-    let Some(alignment) = found else {
-        return Ok(AutoSyncStatus::of("no-match"));
-    };
-    let ms = alignment.offset_ms.clamp(-60_000, 60_000);
-    state.with_player(|p| p.execute(&PlayerCommand::SetSubtitleDelay { ms }).map_err(|e| e.to_string()))?;
-    let _ = session;
-    Ok(AutoSyncStatus { status: "applied-by-ear", offset_ms: Some(ms), references: 0 })
-}
-
 /// Port of the original's `AutomaticDelaySyncEngine`: compares the loaded subtitle with the other
 /// timelines of this title and applies one validated constant delay. No confident match means no
 /// change — the original rejects ambiguous or drifting timelines instead of guessing.
@@ -267,16 +269,16 @@ async fn auto_sync(state: &AppState, session: u64, manual: bool) -> Result<AutoS
         }
     }
     if references.is_empty() {
-        // No subtitles inside the video and no other addon file: fall back to listening to the
-        // film's own sound (the original's by-ear path).
-        return by_ear(state, session, &target, snapshot.duration, snapshot.time_pos, &playing.video_url, &playing.video_headers).await;
+        // Nothing embedded (or another addon file): the menu's "sync by audio" button listens to
+        // the film itself; this one never does, so it cannot replace a subtitle by surprise.
+        return Ok(AutoSyncStatus::of("no-reference"));
     }
     let Some(alignment) = compute_alignment_v2(&target, &references) else {
-        return by_ear(state, session, &target, snapshot.duration, snapshot.time_pos, &playing.video_url, &playing.video_headers).await;
+        return Ok(AutoSyncStatus::of("no-match"));
     };
-    let ms = alignment.offset_ms.clamp(-60_000, 60_000);
-    state.with_player(|p| p.execute(&PlayerCommand::SetSubtitleDelay { ms }).map_err(|e| e.to_string()))?;
-    Ok(AutoSyncStatus { status: "applied", offset_ms: Some(ms), references: references.len() })
+    // A file made for another frame rate gets its speed too, not just one delay that drifts.
+    let (ms, speed) = apply_timing(state, &playing, alignment.intercept_ms, alignment.scale, alignment.offset_ms)?;
+    Ok(AutoSyncStatus { status: "applied", offset_ms: Some(ms), speed: Some(speed), references: references.len() })
 }
 
 /// Nothing embedded in a wanted language: the first addon subtitle that has one, unless the user
@@ -334,6 +336,92 @@ pub async fn player_subtitle_load(state: State<'_, AppState>, session: u64, inde
 pub async fn player_subtitle_autosync(state: State<'_, AppState>, session: u64) -> Result<AutoSyncStatus, String> {
     state.ensure_unlocked()?;
     auto_sync(&state, session, true).await
+}
+
+/// Progress of a sync by ear (0..1), for the bar of the subtitle menu.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EarProgress {
+    session: u64,
+    progress: f64,
+}
+
+/// "Sincronizar pelo áudio" of the subtitle menu: listens to the film's own sound, only when the
+/// user clicks it. `subtitle-sync-progress` events feed the menu's bar; it can be cancelled.
+#[tauri::command]
+pub async fn player_subtitle_sync_audio(app: AppHandle, state: State<'_, AppState>, session: u64) -> Result<AutoSyncStatus, String> {
+    state.ensure_unlocked()?;
+    let playing = playing(&state, session)?;
+    let Ok(_guard) = playing.syncing.try_lock() else {
+        return Ok(AutoSyncStatus::of("busy"));
+    };
+    let snapshot = state.with_player(|p| Ok(p.snapshot()))?;
+    if snapshot.session != session {
+        return Err("this playback has ended".into());
+    }
+    let Some(index) = *playing.selected.lock().expect("subtitle selected") else {
+        return Ok(AutoSyncStatus::of("no-subtitle"));
+    };
+    let found = playing.found.lock().expect("subtitles found").clone();
+    let Some(chosen) = found.get(index) else {
+        return Ok(AutoSyncStatus::of("no-subtitle"));
+    };
+    let target = cues_of(&state.addons.client, &chosen.url, &format!("{session}-ear-target-{index}")).await?;
+    if target.len() < 4 {
+        return Ok(AutoSyncStatus::of("no-subtitle"));
+    }
+    let cancel = {
+        let mut ear = playing.ear.lock().expect("ear");
+        if ear.is_some() {
+            return Ok(AutoSyncStatus::of("busy"));
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        *ear = Some(cancel.clone());
+        cancel
+    };
+    let headers: Vec<(String, String)> = playing.video_headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let url = playing.video_url.clone();
+    let flag = cancel.clone();
+    let emitter = app.clone();
+    let (duration, now) = (snapshot.duration, snapshot.time_pos);
+    let outcome = tokio::task::spawn_blocking(move || {
+        let last = Mutex::new(None::<std::time::Instant>);
+        let progress = move |value: f64| {
+            let mut last = last.lock().expect("ear progress");
+            if value < 1.0 && last.is_some_and(|at: std::time::Instant| at.elapsed() < std::time::Duration::from_millis(150)) {
+                return;
+            }
+            *last = Some(std::time::Instant::now());
+            let _ = emitter.emit("subtitle-sync-progress", EarProgress { session, progress: value });
+        };
+        crate::audio_sync::sync_by_ear(&url, &headers, &target, duration, now, &flag, &progress)
+    })
+    .await;
+    *playing.ear.lock().expect("ear") = None;
+    let outcome = outcome.map_err(|e| e.to_string())?;
+    if cancel.load(Ordering::Relaxed) {
+        return Ok(AutoSyncStatus::of("cancelled"));
+    }
+    match outcome {
+        crate::audio_sync::Outcome::Found(found) => {
+            let delay = (found.shift * 1000.0).round() as i64;
+            let (ms, speed) = apply_timing(&state, &playing, delay, found.scale, delay)?;
+            Ok(AutoSyncStatus { status: "applied-by-ear", offset_ms: Some(ms), speed: Some(speed), references: 0 })
+        }
+        crate::audio_sync::Outcome::NoMatch => Ok(AutoSyncStatus::of("no-match")),
+        crate::audio_sync::Outcome::Cancelled => Ok(AutoSyncStatus::of("cancelled")),
+        crate::audio_sync::Outcome::Unavailable => Ok(AutoSyncStatus::of("unavailable")),
+    }
+}
+
+/// Stops the sync by ear under way.
+#[tauri::command]
+pub fn player_subtitle_sync_cancel(state: State<'_, AppState>, session: u64) {
+    if let Ok(playing) = playing(&state, session) {
+        if let Some(cancel) = playing.ear.lock().expect("ear").as_ref() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Applies the profile's subtitle style to what is playing (the quick adjustments of the menu).

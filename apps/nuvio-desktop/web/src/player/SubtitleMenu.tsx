@@ -2,12 +2,68 @@
 // file's, the stream's and the addons'; "Ajustes" changes delay and look without leaving the video.
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { createPortal } from "react-dom";
+import { api, type AutoSyncResult } from "../api";
 import type { PlayerSnapshot, ProfileSettings, SubtitleSettings } from "../types";
 import { useSubtitles } from "./subtitles";
 import { decimal, t } from "../i18n";
+import { cancelEarSync, clearEarSync, startEarSync, useEarSync } from "./earSync";
+
+/** Embedded subtitle formats that are text (pictures such as PGS have no lines to compare). */
+const TEXT_CODECS = ["subrip", "srt", "ass", "ssa", "webvtt", "mov_text", "text", "microdvd", "subviewer"];
+
+/** The message under the sync buttons. */
+function syncMessage(r: AutoSyncResult, byEar: boolean): string {
+  const speed = r.speed !== null && Math.abs(r.speed - 1) > 1e-6 ? " " + t("A velocidade da legenda também foi corrigida (ela foi feita para outro formato de vídeo).") : "";
+  switch (r.status) {
+    case "applied":
+      return t("Sincronizada: atraso de {value} s.", { value: decimal((r.offsetMs ?? 0) / 1000, 2) }) + speed;
+    case "applied-by-ear":
+      return t("Sincronizada pelo áudio: atraso de {value} s.", { value: decimal((r.offsetMs ?? 0) / 1000, 2) }) + speed;
+    case "no-reference":
+      return t("O vídeo não tem legenda embutida para comparar. Ajuste o atraso acima.");
+    case "no-match":
+      return byEar
+        ? t("Não deu para ouvir falas suficientes para sincronizar com segurança. Ajuste o atraso acima.")
+        : t("Não foi possível achar o atraso com segurança. Ajuste acima.");
+    case "not-addon":
+      return t("Esta legenda é do próprio vídeo e já está sincronizada.");
+    case "cancelled":
+      return t("Sincronização cancelada.");
+    case "busy":
+      return t("Sincronizando com o áudio do vídeo…");
+    case "unavailable":
+      return t("Não foi possível ouvir o áudio deste vídeo.");
+    default:
+      return t("Escolha uma legenda primeiro.");
+  }
+}
+
+/** Bar of the sync by ear, with its cancel button. */
+function EarProgressBar({ session, progress, compact }: { session: number; progress: number; compact?: boolean }) {
+  const percent = Math.round(Math.min(1, Math.max(0, progress)) * 100);
+  return (
+    <div className={`pc-ear ${compact ? "pc-ear-compact" : ""}`} role="status" data-testid={compact ? "ear-sync-pill" : "ear-sync-progress"}>
+      <div className="pc-ear-head">
+        <span className="pc-ear-label">{t("Sincronizando com o áudio do vídeo…")}</span>
+        <output className="pc-ear-percent">{percent}%</output>
+      </div>
+      <div className="pc-ear-track" aria-hidden>
+        <div className="pc-ear-fill" style={{ width: `${percent}%` }} />
+      </div>
+      {!compact && (
+        <div className="pc-ear-foot">
+          <small>{t("Ouvindo alguns trechos do filme. Pode continuar assistindo.")}</small>
+          <button className="pc-level pc-ear-cancel" data-testid="ear-sync-cancel" onClick={() => cancelEarSync(session)}>{t("Cancelar")}</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 const SAVE_MS = 350;
+/** Values the hidden section is laid out with until the settings arrive. */
+const PLACEHOLDER = { fontSizeSp: 20, bottomOffset: 0, bold: false, outlineEnabled: false } as SubtitleSettings;
 
 const CcIcon = (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
@@ -23,8 +79,6 @@ function Adjust({ snapshot }: { snapshot: PlayerSnapshot }) {
   const unsaved = useRef<SubtitleSettings | null>(null);
   const timer = useRef(0);
   const saving = useRef<Promise<void>>(Promise.resolve());
-  const [syncing, setSyncing] = useState(false);
-  const [syncNote, setSyncNote] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -66,30 +120,33 @@ function Adjust({ snapshot }: { snapshot: PlayerSnapshot }) {
   };
 
   const delay = (ms: number) => void api.playerCommand({ type: "setSubtitleDelay", ms: Math.max(-60000, Math.min(60000, ms)) });
-
-  const autoSync = () => {
-    setSyncing(true);
-    setSyncNote(null);
-    api.playerSubtitleAutosync(snapshot.session)
-      .then((result) => {
-        if (result.status === "applied" && result.offsetMs !== null) {
-          setSyncNote(t("Sincronizado em {seconds} s com {count} referência(s).", {
-            seconds: decimal(result.offsetMs / 1000, 2),
-            count: String(result.references),
-          }));
-        } else if (result.status === "no-match") {
-          setSyncNote(t("Nenhum ajuste confiável encontrado."));
-        } else if (result.status === "not-applicable") {
-          setSyncNote(t("Escolha uma legenda de addon para sincronizar."));
-        } else if (result.status === "busy") {
-          setSyncNote(t("Já existe uma sincronização em andamento."));
-        } else {
-          setSyncNote(t("Sincronização automática desativada nas Configurações."));
-        }
-      })
-      .catch(() => setSyncNote(t("Não foi possível sincronizar a legenda.")))
-      .finally(() => setSyncing(false));
+  const reset = () => {
+    void api.playerCommand({ type: "setSubtitleSpeed", speed: 1 });
+    delay(0);
   };
+  const [sync, setSync] = useState<string | null>(null);
+  const [syncing, setSyncing] = useState(false);
+  const ear = useEarSync(snapshot.session);
+  const busy = syncing || !!ear?.running;
+  /** The video carries text subtitles of its own to compare with. */
+  const embedded = snapshot.tracks.some((tr) => tr.kind === "sub" && !tr.external && (!tr.codec || TEXT_CODECS.includes(tr.codec.toLowerCase())));
+  const autoSync = async () => {
+    setSyncing(true);
+    setSync(null);
+    clearEarSync(snapshot.session);
+    try {
+      setSync(syncMessage(await api.playerSubtitleAutosync(snapshot.session), false));
+    } catch (e) {
+      setSync(String(e));
+    } finally {
+      setSyncing(false);
+    }
+  };
+  const earSync = () => {
+    setSync(null);
+    startEarSync(snapshot.session);
+  };
+  const message = ear && !ear.running ? (ear.error ?? (ear.result ? syncMessage(ear.result, true) : null)) : sync;
 
   return (
     <>
@@ -98,35 +155,47 @@ function Adjust({ snapshot }: { snapshot: PlayerSnapshot }) {
         <button className="pc-level" aria-label={t("Adiantar legenda")} onClick={() => delay(snapshot.subDelayMs - 250)}>−{decimal(0.25, 2)} s</button>
         <output data-testid="subtitle-delay">{decimal(snapshot.subDelayMs / 1000, 2)} s</output>
         <button className="pc-level" aria-label={t("Atrasar legenda")} onClick={() => delay(snapshot.subDelayMs + 250)}>+{decimal(0.25, 2)} s</button>
-        <button className="pc-level" disabled={!snapshot.subDelayMs} onClick={() => delay(0)}>{t("Zerar")}</button>
+        <button className="pc-level" disabled={!snapshot.subDelayMs && (snapshot.subSpeed ?? 1) === 1} onClick={reset}>{t("Zerar")}</button>
       </div>
-      <span className="pc-enhance-title">{t("Sincronização automática")}</span>
-      <div className="pc-motion">
-        <button className="pc-level" data-testid="subtitle-autosync" disabled={syncing} onClick={autoSync}>
-          {syncing ? t("Sincronizando…") : t("Sincronizar com outras legendas")}
+      <span className="pc-enhance-title">{t("Sincronizar automaticamente")}</span>
+      {embedded && (
+        <button className="pc-level pc-autosync" disabled={busy} onClick={() => void autoSync()} data-testid="subtitle-autosync">
+          {syncing ? t("Sincronizando…") : t("Com a legenda do vídeo")}
         </button>
-      </div>
-      {syncNote && <p className="pc-enhance-note" role="status">{syncNote}</p>}
-      {style && (
-        <>
+      )}
+      {ear?.running ? (
+        <EarProgressBar session={snapshot.session} progress={ear.progress} />
+      ) : (
+        <button className="pc-level pc-autosync" disabled={busy} onClick={earSync} data-testid="subtitle-sync-audio">
+          {t("Pelo áudio do vídeo")}
+        </button>
+      )}
+      {message && <p className="pc-enhance-note" data-testid="subtitle-autosync-result">{message}</p>}
+      {/* Before the settings arrive the section keeps its place (hidden), so the menu doesn't grow
+          upward under the pointer. */}
+      {(() => {
+        const shown = style ?? PLACEHOLDER;
+        return (
+        <div className="pc-sub-look" style={style ? undefined : { visibility: "hidden" }} aria-hidden={!style || undefined}>
           <span className="pc-enhance-title">{t("Aparência")}</span>
           <label className="pc-sub-slider">
             <span>{t("Tamanho")}</span>
-            <input type="range" min={6} max={40} value={style.fontSizeSp} aria-label={t("Tamanho da legenda")} onChange={(e) => change({ fontSizeSp: Number(e.target.value) })} />
-            <output>{style.fontSizeSp}</output>
+            <input type="range" min={6} max={40} value={shown.fontSizeSp} aria-label={t("Tamanho da legenda")} onChange={(e) => change({ fontSizeSp: Number(e.target.value) })} />
+            <output>{shown.fontSizeSp}</output>
           </label>
           <label className="pc-sub-slider">
             <span>{t("Altura")}</span>
-            <input type="range" min={0} max={200} value={style.bottomOffset} aria-label={t("Altura da legenda")} onChange={(e) => change({ bottomOffset: Number(e.target.value) })} />
-            <output>{style.bottomOffset}</output>
+            <input type="range" min={0} max={200} value={shown.bottomOffset} aria-label={t("Altura da legenda")} onChange={(e) => change({ bottomOffset: Number(e.target.value) })} />
+            <output>{shown.bottomOffset}</output>
           </label>
           <div className="pc-motion">
-            <button className={`pc-level ${style.bold ? "active" : ""}`} aria-pressed={style.bold} onClick={() => change({ bold: !style.bold })}>{t("Negrito")}</button>
-            <button className={`pc-level ${style.outlineEnabled ? "active" : ""}`} aria-pressed={style.outlineEnabled} onClick={() => change({ outlineEnabled: !style.outlineEnabled })}>{t("Contorno")}</button>
+            <button className={`pc-level ${shown.bold ? "active" : ""}`} aria-pressed={shown.bold} onClick={() => change({ bold: !shown.bold })}>{t("Negrito")}</button>
+            <button className={`pc-level ${shown.outlineEnabled ? "active" : ""}`} aria-pressed={shown.outlineEnabled} onClick={() => change({ outlineEnabled: !shown.outlineEnabled })}>{t("Contorno")}</button>
           </div>
           <p className="pc-enhance-note">{t("Fonte, cores e fundo ficam em Configurações → Legendas.")}</p>
-        </>
-      )}
+        </div>
+        );
+      })()}
     </>
   );
 }
@@ -137,6 +206,7 @@ export function SubtitleMenu({ snapshot }: { snapshot: PlayerSnapshot }) {
   const root = useRef<HTMLDivElement>(null);
   const { list, groups, searching, loading, error, choose } = useSubtitles(snapshot, open);
   const off = !snapshot.sid || snapshot.sid === "no";
+  const ear = useEarSync(snapshot.session);
 
   useEffect(() => {
     if (!open) return;
@@ -171,6 +241,8 @@ export function SubtitleMenu({ snapshot }: { snapshot: PlayerSnapshot }) {
       <button className={`pc-icon ${off ? "" : "pc-on"}`} aria-label={t("Legendas")} title={t("Legendas")} aria-expanded={open} data-testid="subtitle-button" onClick={() => setOpen((v) => !v)}>
         {CcIcon}
       </button>
+      {/* Outside the controls (which fade when idle), so it stays in view while it works. */}
+      {!open && ear?.running && createPortal(<EarProgressBar session={snapshot.session} progress={ear.progress} compact />, root.current?.closest(".full-player") ?? document.body)}
       {open && (
         <div className="pc-enhance-menu" data-testid="subtitle-menu">
           <div className="pc-tabs" role="tablist">

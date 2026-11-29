@@ -45686,4 +45686,20 @@ export const STRINGS: Record<string, Partial<Record<Lang, string>>> = {
   "Use um link começando com http:// ou https://.": { "en": "Use a link starting with http:// or https://.", "pt-PT": "Use um link começando com http:// ou https://.", "ar": "استخدم رابطًا يبدأ بـ http:// أو https://." },
   "Foto do perfil": { "en": "Profile picture", "pt-PT": "Foto do perfil", "ar": "صورة الملف الشخصي" },
 
+  "A velocidade da legenda também foi corrigida (ela foi feita para outro formato de vídeo).": { "en": "The subtitle speed was corrected too (it was made for another video format).", "pt-PT": "A velocidade da legenda também foi corrigida (foi feita para outro formato de vídeo).", "ar": "تم تصحيح سرعة الترجمة أيضًا (لأنها صُنعت لصيغة فيديو مختلفة)." },
+  "Sincronizada: atraso de {value} s.": { "en": "Synced: delay of {value} s.", "pt-PT": "Sincronizada: atraso de {value} s.", "ar": "تمت المزامنة: التأخير {value} ث." },
+  "Sincronizada pelo áudio: atraso de {value} s.": { "en": "Synced by audio: delay of {value} s.", "pt-PT": "Sincronizada pelo áudio: atraso de {value} s.", "ar": "تمت المزامنة بالصوت: التأخير {value} ث." },
+  "O vídeo não tem legenda embutida para comparar. Ajuste o atraso acima.": { "en": "The video has no embedded subtitle to compare with. Adjust the delay above.", "pt-PT": "O vídeo não tem legenda embutida para comparar. Ajuste o atraso acima.", "ar": "الفيديو لا يحتوي على ترجمة مدمجة للمقارنة. اضبط التأخير أعلاه." },
+  "Não deu para ouvir falas suficientes para sincronizar com segurança. Ajuste o atraso acima.": { "en": "Not enough speech was heard to sync safely. Adjust the delay above.", "pt-PT": "Não deu para ouvir falas suficientes para sincronizar com segurança. Ajuste o atraso acima.", "ar": "لم نتمكن من سماع كلام كافٍ للمزامنة بأمان. اضبط التأخير أعلاه." },
+  "Não foi possível achar o atraso com segurança. Ajuste acima.": { "en": "Could not find the delay safely. Adjust above.", "pt-PT": "Não foi possível encontrar o atraso com segurança. Ajuste acima.", "ar": "تعذّر إيجاد التأخير بأمان. اضبطه أعلاه." },
+  "Esta legenda é do próprio vídeo e já está sincronizada.": { "en": "This subtitle is the video's own and is already synced.", "pt-PT": "Esta legenda é do próprio vídeo e já está sincronizada.", "ar": "هذه الترجمة من الفيديو نفسه وهي متزامنة بالفعل." },
+  "Sincronização cancelada.": { "en": "Sync cancelled.", "pt-PT": "Sincronização cancelada.", "ar": "تم إلغاء المزامنة." },
+  "Sincronizando com o áudio do vídeo…": { "en": "Syncing with the video's audio…", "pt-PT": "Sincronizando com o áudio do vídeo…", "ar": "جارٍ المزامنة مع صوت الفيديو…" },
+  "Não foi possível ouvir o áudio deste vídeo.": { "en": "Could not hear this video's audio.", "pt-PT": "Não foi possível ouvir o áudio deste vídeo.", "ar": "تعذّر سماع صوت هذا الفيديو." },
+  "Escolha uma legenda primeiro.": { "en": "Choose a subtitle first.", "pt-PT": "Escolha uma legenda primeiro.", "ar": "اختر ترجمة أولًا." },
+  "Ouvindo alguns trechos do filme. Pode continuar assistindo.": { "en": "Listening to a few stretches of the film. You can keep watching.", "pt-PT": "A ouvir alguns trechos do filme. Pode continuar a ver.", "ar": "جارٍ الاستماع إلى مقاطع من الفيلم. يمكنك متابعة المشاهدة." },
+  "Sincronizar automaticamente": { "en": "Sync automatically", "pt-PT": "Sincronizar automaticamente", "ar": "مزامنة تلقائية" },
+  "Com a legenda do vídeo": { "en": "With the video's subtitle", "pt-PT": "Com a legenda do vídeo", "ar": "مع ترجمة الفيديو" },
+  "Pelo áudio do vídeo": { "en": "With the video's audio", "pt-PT": "Pelo áudio do vídeo", "ar": "بصوت الفيديو" },
+
 };

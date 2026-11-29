@@ -35,6 +35,9 @@ import type {
   TitleProgress,
 } from "./types";
 
+/** Outcome of a subtitle sync (the menu's message). */
+export type AutoSyncResult = AutoSyncStatus;
+
 // Session caches: the same catalog page or title is asked to the addons once, so scrolling back,
 // returning to Home or reopening a title never repeats the request. Failures are not cached.
 const pageCache = new Map<string, Promise<CatalogPage>>();
@@ -355,7 +358,11 @@ export const api = {
     invoke<PlayerInfo>("stream_play", { key, startSeconds, progress, previousFinished }),
   playerSubtitles: (session: number) => invoke<SubtitleList>("player_subtitles", { session }),
   playerSubtitleLoad: (session: number, index: number) => invoke<void>("player_subtitle_load", { session, index }),
-  playerSubtitleAutosync: (session: number) => invoke<AutoSyncStatus>("player_subtitle_autosync", { session }),
+  playerSubtitleAutosync: (session: number) => invoke<AutoSyncResult>("player_subtitle_autosync", { session }),
+  /** Aligns it with the speech heard in the video (only from its button); progress comes as
+   *  `subtitle-sync-progress` events. */
+  playerSubtitleSyncAudio: (session: number) => invoke<AutoSyncResult>("player_subtitle_sync_audio", { session }),
+  playerSubtitleSyncCancel: (session: number) => invoke<void>("player_subtitle_sync_cancel", { session }).catch(() => {}),
   playerSubtitleStyle: () => invoke<void>("player_subtitle_style"),
   playerMoments: (session: number) => invoke<Moments>("player_moments", { session }),
   playerCommand: (command: PlayerCommand) => invoke<void>("player_command", { command }).catch(() => {}),

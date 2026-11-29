@@ -106,10 +106,6 @@ pub struct VoiceDetector {
     lower_state: [i32; 5],
     hp_filter_state: [i32; 4],
     nb: [i16; 80],
-    hp120: [i16; 40],
-    lp120: [i16; 40],
-    hp60: [i16; 20],
-    lp60: [i16; 20],
     features: [i32; 6],
     delta_n: [i32; 12],
     delta_s: [i32; 12],
@@ -135,10 +131,6 @@ impl Default for VoiceDetector {
             lower_state: [0; 5],
             hp_filter_state: [0; 4],
             nb: [0; 80],
-            hp120: [0; 40],
-            lp120: [0; 40],
-            hp60: [0; 20],
-            lp60: [0; 20],
             features: [0; 6],
             delta_n: [0; 12],
             delta_s: [0; 12],
@@ -167,48 +159,49 @@ impl VoiceDetector {
         self.gmm_probability(power) != 0
     }
 
+    /// `WebRtcVad_CalculateFeatures`: log energies of six bands of the 8 kHz frame. Each split
+    /// writes into the buffers the next step reads, as in WebRTC's `vad_filterbank.c`.
     fn calculate_features(&mut self) -> i32 {
         let mut total = 0i32;
-        self.split_filter(0, 80, 0);
-        let hp_a = self.hp120;
-        let lp_a = self.lp120;
-        let band = 1;
-        self.split_filter_data(&hp_a, 0, 40, band);
-        self.features[5] = log_of_energy(&self.hp60, 20, OFFSET_VECTOR[5], &mut total);
-        self.features[4] = log_of_energy(&self.lp60, 20, OFFSET_VECTOR[4], &mut total);
-        self.split_filter_data(&lp_a, 0, 40, 2);
-        self.features[3] = log_of_energy(&self.hp60, 20, OFFSET_VECTOR[3], &mut total);
-        let lp_b = self.lp60;
-        self.split_filter_data(&lp_b, 0, 20, 3);
-        self.features[2] = log_of_energy(&self.hp120, 10, OFFSET_VECTOR[2], &mut total);
-        let lp_c = self.lp120;
-        self.split_filter_data(&lp_c, 0, 10, 4);
-        self.features[1] = log_of_energy(&self.hp60, 5, OFFSET_VECTOR[1], &mut total);
-        self.high_pass_filter(5);
-        self.features[0] = log_of_energy(&self.hp120, 5, OFFSET_VECTOR[0], &mut total);
+        let mut hp120 = [0i16; 40];
+        let mut lp120 = [0i16; 40];
+        let mut hp60 = [0i16; 20];
+        let mut lp60 = [0i16; 20];
+        let nb = self.nb;
+        // [0-4000] Hz split at 2000 Hz.
+        self.split_filter(&nb, 80, 0, &mut hp120, &mut lp120);
+        // [2000-4000] split at 3000 Hz: energies of [3000-4000] and [2000-3000].
+        let upper = hp120;
+        self.split_filter(&upper, 40, 1, &mut hp60, &mut lp60);
+        self.features[5] = log_of_energy(&hp60, 20, OFFSET_VECTOR[5], &mut total);
+        self.features[4] = log_of_energy(&lp60, 20, OFFSET_VECTOR[4], &mut total);
+        // [0-2000] split at 1000 Hz: energy of [1000-2000].
+        let lower = lp120;
+        self.split_filter(&lower, 40, 2, &mut hp60, &mut lp60);
+        self.features[3] = log_of_energy(&hp60, 20, OFFSET_VECTOR[3], &mut total);
+        // [0-1000] split at 500 Hz: energy of [500-1000].
+        let lower = lp60;
+        self.split_filter(&lower, 20, 3, &mut hp120, &mut lp120);
+        self.features[2] = log_of_energy(&hp120, 10, OFFSET_VECTOR[2], &mut total);
+        // [0-500] split at 250 Hz: energy of [250-500].
+        let lower = lp120;
+        self.split_filter(&lower, 10, 4, &mut hp60, &mut lp60);
+        self.features[1] = log_of_energy(&hp60, 5, OFFSET_VECTOR[1], &mut total);
+        // [0-250] without [0-80]: energy of [80-250].
+        self.high_pass_filter(&lp60, 5, &mut hp120);
+        self.features[0] = log_of_energy(&hp120, 5, OFFSET_VECTOR[0], &mut total);
         total
     }
 
-    /// Splits `self.nb` into `hp120`/`lp120` (band 0) at 2000 Hz.
-    fn split_filter(&mut self, _at: usize, length: usize, _band: usize) {
-        let data = self.nb;
-        self.upper_state[0] = Self::all_pass_filter(&data, 0, length / 2, ALL_PASS_COEFS_Q15[0], self.upper_state[0], &mut self.hp120);
-        self.lower_state[0] = Self::all_pass_filter(&data, 1, length / 2, ALL_PASS_COEFS_Q15[1], self.lower_state[0], &mut self.lp120);
-        for i in 0..length / 2 {
-            let tmp = self.hp120[i];
-            self.hp120[i] = s16(self.hp120[i] as i32 - self.lp120[i] as i32);
-            self.lp120[i] = s16(self.lp120[i] as i32 + tmp as i32);
-        }
-    }
-
-    fn split_filter_data(&mut self, data: &[i16], at: usize, length: usize, band: usize) {
+    /// `SplitFilter`: halves `data[..length]` into a high and a low band.
+    fn split_filter(&mut self, data: &[i16], length: usize, band: usize, hp: &mut [i16], lp: &mut [i16]) {
         let half = length >> 1;
-        self.upper_state[band] = Self::all_pass_filter(data, at, half, ALL_PASS_COEFS_Q15[0], self.upper_state[band], &mut self.hp120);
-        self.lower_state[band] = Self::all_pass_filter(data, at + 1, half, ALL_PASS_COEFS_Q15[1], self.lower_state[band], &mut self.lp120);
+        self.upper_state[band] = Self::all_pass_filter(data, 0, half, ALL_PASS_COEFS_Q15[0], self.upper_state[band], hp);
+        self.lower_state[band] = Self::all_pass_filter(data, 1, half, ALL_PASS_COEFS_Q15[1], self.lower_state[band], lp);
         for i in 0..half {
-            let tmp = self.hp120[i];
-            self.hp120[i] = s16(self.hp120[i] as i32 - self.lp120[i] as i32);
-            self.lp120[i] = s16(self.lp120[i] as i32 + tmp as i32);
+            let tmp = hp[i];
+            hp[i] = s16(hp[i] as i32 - lp[i] as i32);
+            lp[i] = s16(lp[i] as i32 + tmp as i32);
         }
     }
 
@@ -226,10 +219,10 @@ impl VoiceDetector {
         s16(state32 >> 16) as i32
     }
 
-    fn high_pass_filter(&mut self, n: usize) {
+    fn high_pass_filter(&mut self, data: &[i16], n: usize, out: &mut [i16]) {
         let fs = &mut self.hp_filter_state;
         for i in 0..n {
-            let d = self.lp60[i] as i32;
+            let d = data[i] as i32;
             let mut tmp32 = s32(HP_ZERO_COEFS[0] as i64 * d as i64 + HP_ZERO_COEFS[1] as i64 * fs[0] as i64 + HP_ZERO_COEFS[2] as i64 * fs[1] as i64);
             fs[1] = fs[0];
             fs[0] = d;
@@ -237,7 +230,7 @@ impl VoiceDetector {
             tmp32 = s32(tmp32 as i64 - HP_POLE_COEFS[2] as i64 * fs[3] as i64);
             fs[3] = fs[2];
             fs[2] = s16(tmp32 >> 14) as i32;
-            self.hp120[i] = s16(fs[2]);
+            out[i] = s16(fs[2]);
         }
     }
 
@@ -339,9 +332,10 @@ impl VoiceDetector {
                 let mut speech_prob = [0i32; 2];
                 for k in 0..2 {
                     let g = ch + k * 6;
-                    noise_prob[k] = s32(NOISE_DATA_WEIGHTS[g] as i64 * Self::gaussian(self.features[ch], NOISE_DATA_MEANS[g], NOISE_DATA_STDS[g], &mut self.delta_n, g) as i64);
+                    // The adapted model of this film, as WebRTC's `GmmProbability` (not the start values).
+                    noise_prob[k] = s32(NOISE_DATA_WEIGHTS[g] as i64 * Self::gaussian(self.features[ch], self.noise_means[g], self.noise_stds[g], &mut self.delta_n, g) as i64);
                     h0_test += noise_prob[k] as i64;
-                    speech_prob[k] = s32(SPEECH_DATA_WEIGHTS[g] as i64 * Self::gaussian(self.features[ch], SPEECH_DATA_MEANS[g], SPEECH_DATA_STDS[g], &mut self.delta_s, g) as i64);
+                    speech_prob[k] = s32(SPEECH_DATA_WEIGHTS[g] as i64 * Self::gaussian(self.features[ch], self.speech_means[g], self.speech_stds[g], &mut self.delta_s, g) as i64);
                     h1_test += speech_prob[k] as i64;
                 }
                 let h0 = h0_test as i32;
@@ -558,4 +552,35 @@ pub fn detect_speech(pcm: &[i16]) -> Vec<u8> {
         out.push(u8::from(vad.frame(pcm, at)));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    /// A voiced sound (harmonics of 140 Hz, in syllables) is speech; silence and a faint hiss are not.
+    /// Before the band buffers were fixed, nothing was ever marked as speech.
+    #[test]
+    fn marks_voice_and_not_silence() {
+        let rate = 16_000.0;
+        let mut seed: u32 = 12345;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            ((seed >> 16) as i32 % 61 - 30) as f64
+        };
+        let mut pcm = Vec::new();
+        for n in 0..(rate as usize * 3) {
+            let t = n as f64 / rate;
+            let mut v = noise();
+            if (1.0..2.0).contains(&t) {
+                let syllable = (std::f64::consts::PI * 4.0 * t).sin().abs();
+                let voice: f64 = (1..=20).map(|h| (2.0 * std::f64::consts::PI * 140.0 * h as f64 * t).sin() / h as f64).sum();
+                v += 6000.0 * syllable * voice;
+            }
+            pcm.push(v.clamp(-32768.0, 32767.0) as i16);
+        }
+        let flags = super::detect_speech(&pcm);
+        let part = |a: usize, b: usize| flags[a..b].iter().filter(|f| **f > 0).count();
+        assert!(part(110, 190) > 60, "voice: {}", part(110, 190));
+        assert_eq!(part(20, 95), 0, "silence before");
+        assert!(part(230, 300) < 5, "silence after: {}", part(230, 300));
+    }
 }
