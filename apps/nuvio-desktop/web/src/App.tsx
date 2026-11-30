@@ -231,7 +231,7 @@ export function App() {
 
   return (
     <>
-      <div className={`shell ${full ? "behind-player" : ""} ${tab === "settings" && top === null ? "on-settings" : ""}`} aria-hidden={full}>
+      <div className={`shell ${full ? "behind-player" : ""} ${tab === "settings" && top === null ? "on-settings" : ""} ${tab === "tv" && top === null ? "on-livetv" : ""}`} aria-hidden={full}>
         <Sidebar current={tab} onSelect={select} profile={profile} onProfile={() => setMenu((m) => !m)} />
         {menu && profiles && (
           <ProfileMenu view={profiles} busy={switching !== null} onSwitch={(i) => void switchProfile(i)} onManage={() => { setMenu(false); setManage(true); }} onClose={() => setMenu(false)} />

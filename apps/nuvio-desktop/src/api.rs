@@ -312,6 +312,12 @@ pub async fn livetv_resolve(state: State<'_, AppState>, key: String) -> Result<V
     Ok(streams::search_in(&state.addons.client, &state.streams, &owner, content_type, meta_id).await)
 }
 
+/// A team or league image of "Jogos de hoje" (FutebolnaTV only), as raw bytes.
+#[tauri::command]
+pub async fn livetv_logo(url: String) -> Result<tauri::ipc::Response, String> {
+    crate::services::matches::logo(&url).await.map(tauri::ipc::Response::new)
+}
+
 /// "Jogos de hoje" (ESPN, nothing from the addons).
 #[tauri::command]
 pub async fn livetv_matches(tz_offset_minutes: i64) -> Result<crate::services::matches::MatchesView, String> {

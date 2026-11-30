@@ -618,6 +618,7 @@ fn main() {
             api::plugins_set_scraper_enabled,
             api::plugins_remove,
             api::livetv_matches,
+            api::livetv_logo,
             api::livetv_match_channels,
             playlists::m3u_add,
             playlists::m3u_remove,

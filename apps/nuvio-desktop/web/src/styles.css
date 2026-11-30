@@ -1992,3 +1992,200 @@ html[dir="rtl"] .shell.on-settings {
 }
 .controls .audio-downmix input[type="checkbox"]:checked { background: var(--pc-accent); }
 .controls .audio-downmix input[type="checkbox"]:checked::after { transform: translateX(14px); }
+
+/* ---------- Live TV as one window: the app's dark with the soft cyan/blue glow painted behind the
+   whole tab (sidebar included) against the window, so every column joins seamlessly and the page
+   stays put while the video plays below it. One thin line only, between categories and channels;
+   the top row (title and search) is one piece. ---------- */
+.livetv { grid-template-areas: "head head head" "cats list preview"; }
+.livetv-header, .livetv-backdrop, .livetv-preview, .preview-info, .shell.on-livetv .sidebar:not(:hover) {
+  background:
+    radial-gradient(520px 380px at 0 0, rgba(47, 231, 242, .085), transparent 70%) 0 0 / 100% 100% no-repeat fixed,
+    radial-gradient(560px 420px at 0 100%, rgba(47, 109, 192, .12), transparent 72%) 0 0 / 100% 100% no-repeat fixed,
+    radial-gradient(700px 420px at 100% 0, rgba(47, 109, 192, .06), transparent 70%) 0 0 / 100% 100% no-repeat fixed,
+    linear-gradient(180deg, #10141f 0%, #0e1018 50%, #0f1321 100%) 0 0 / 100% 100% no-repeat fixed;
+}
+html[dir="rtl"] :is(.livetv-header, .livetv-backdrop, .livetv-preview, .preview-info), html[dir="rtl"] .shell.on-livetv .sidebar:not(:hover) {
+  background:
+    radial-gradient(520px 380px at 100% 0, rgba(47, 231, 242, .085), transparent 70%) 0 0 / 100% 100% no-repeat fixed,
+    radial-gradient(560px 420px at 100% 100%, rgba(47, 109, 192, .12), transparent 72%) 0 0 / 100% 100% no-repeat fixed,
+    radial-gradient(700px 420px at 0 0, rgba(47, 109, 192, .06), transparent 70%) 0 0 / 100% 100% no-repeat fixed,
+    linear-gradient(180deg, #10141f 0%, #0e1018 50%, #0f1321 100%) 0 0 / 100% 100% no-repeat fixed;
+}
+.shell.on-livetv .sidebar:not(:hover) { box-shadow: none; }
+/* Lists that scroll cannot hold a window-fixed background in WebView2: the panel is painted on one
+   still layer behind both lists (above the video's surround), and the lists stay transparent. */
+.livetv-backdrop { grid-row: 2; grid-column: 1 / 3; position: relative; z-index: 1; pointer-events: none; }
+.livetv .livetv-categories, .livetv .channel-list { background: transparent; }
+/* The list title scrolls with the list (a pinned title would need a solid block over the panel);
+   the list fades softly into its top edge instead of being cut. */
+.livetv .channel-list-title { position: static; background: transparent; }
+.livetv .livetv-categories, .livetv .channel-list { -webkit-mask-image: linear-gradient(180deg, transparent 0, #000 14px); mask-image: linear-gradient(180deg, transparent 0, #000 14px); }
+/* While a channel plays, the video area's surround takes the panel's colour instead of the app's black. */
+body.playing .livetv .hole:not(.idle) { box-shadow: 0 0 0 200vmax #0e1119; }
+body.playing .livetv-preview { background: transparent; }
+
+.livetv-header { grid-area: head; flex-direction: row; align-items: center; gap: 0; padding: 18px 24px 12px 0; }
+.livetv-panel-title { flex: 0 0 280px; margin: 0; padding: 0 24px; font-size: 20px; font-weight: 700; color: #eef6f8; letter-spacing: -.2px; }
+.livetv-header .search-bar { flex: 1; min-width: 0; padding: 0 0 0 16px; }
+.livetv-categories {
+  grid-area: cats; padding: 6px 12px 24px; gap: 2px; position: relative;
+  /* The one line: thin, lit in the middle, fading at both ends. */
+  box-shadow: none;
+}
+.livetv-categories::after { content: none; }
+.livetv-divider {
+  grid-area: cats; justify-self: end; align-self: stretch; width: 1px; margin: 4px 0 18px; z-index: 3; pointer-events: none;
+  background: linear-gradient(180deg, transparent, rgba(47, 231, 242, .3) 16%, rgba(47, 109, 192, .3) 84%, transparent);
+}
+html[dir="rtl"] .livetv-divider { justify-self: start; }
+.channel-list { grid-area: list; padding: 4px 12px 24px 16px; }
+.livetv-preview { grid-area: preview; }
+
+/* Categories: the settings menu's line style. */
+.cat-item {
+  position: relative; padding: 9px 12px; border: 0; border-radius: 10px; color: #8b95a9; font-size: 14px; flex: none;
+  transition: background .15s var(--ease), color .15s var(--ease);
+}
+.cat-item:hover { background: rgba(255, 255, 255, .05); color: #dbe4f0; }
+.cat-item.active {
+  color: #e8f9fb; font-weight: 600; border: 0;
+  background: linear-gradient(90deg, rgba(47, 231, 242, .16), rgba(47, 109, 192, .08));
+  box-shadow: inset 0 0 0 1px rgba(47, 231, 242, .14), 0 6px 18px rgba(47, 231, 242, .07);
+}
+.cat-item.active::before {
+  content: ""; position: absolute; inset-inline-start: 0; top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0;
+  background: linear-gradient(180deg, #2fe7f2, #2f6dc0); box-shadow: 0 0 10px rgba(47, 231, 242, .6);
+}
+.cat-item .count { color: rgba(238, 246, 248, .38); font-variant-numeric: tabular-nums; }
+.cat-item.active .count { color: rgba(232, 249, 251, .7); }
+.cat-divider { margin: 8px 12px; background: rgba(255, 255, 255, .06); }
+
+/* Search, addon picker, reload and playlists: the same quiet glass, cyan edge when pointed at. */
+.livetv-search input, .addon-picker-button, .livetv-reload, .livetv-m3u {
+  background: rgba(255, 255, 255, .04); border: 1px solid rgba(255, 255, 255, .07); border-radius: 12px; box-shadow: none;
+  transition: border-color .15s var(--ease), background .15s var(--ease), box-shadow .15s var(--ease);
+}
+.livetv-search input { padding: 12px 16px; }
+.livetv-search input:focus { outline: none; border-color: rgba(47, 231, 242, .5); box-shadow: 0 0 0 3px rgba(47, 231, 242, .08); }
+.addon-picker-button:hover:not(:disabled), .livetv-reload:hover:not(:disabled), .livetv-m3u:hover { border-color: rgba(47, 231, 242, .35); background: rgba(47, 231, 242, .06); }
+.addon-picker-button.filtered { border-color: rgba(47, 231, 242, .45); box-shadow: none; }
+.addon-picker-menu {
+  background: rgba(14, 18, 25, .96); border: 1px solid rgba(255, 255, 255, .08); border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .55); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
+}
+.addon-picker-option:hover { background: rgba(255, 255, 255, .06); }
+
+/* Channel rows and game cards: the settings rows (dark, a faint top light, cyan edge when pointed at). */
+.channel-list-title { padding: 10px 4px 12px; font-size: 15px; }
+.channel-list-title .small { font-weight: 400; color: rgba(238, 246, 248, .45); }
+.channel, .match-card {
+  border: 0; border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, .035), rgba(255, 255, 255, .015)), #11141c;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .04);
+  transition: box-shadow .15s var(--ease), background .15s var(--ease);
+}
+.channel { margin-bottom: 6px; }
+.channel:hover, .match-card:hover {
+  background: linear-gradient(180deg, rgba(47, 231, 242, .045), rgba(47, 109, 192, .02)), #11141c;
+  box-shadow: inset 0 0 0 1px rgba(47, 231, 242, .16);
+}
+.channel.active, .match-card.open, .match-card.open:hover {
+  transform: none;
+  background: linear-gradient(90deg, rgba(47, 231, 242, .11), rgba(47, 109, 192, .05)), #11141c;
+  box-shadow: inset 0 0 0 1px rgba(47, 231, 242, .32), 0 6px 18px rgba(47, 231, 242, .06);
+}
+.channel-main { padding: 9px 10px; color: inherit; font: inherit; }
+.channel-logo { width: 60px; height: 42px; border-radius: 8px; background: rgba(255, 255, 255, .04); }
+.channel.active .channel-name { color: #e8f9fb; }
+.channel-text .small { color: rgba(238, 246, 248, .45); }
+.fav { color: rgba(238, 246, 248, .25); border-radius: 8px; }
+.fav:hover { color: rgba(238, 246, 248, .6); }
+.fav.on, .fav.on:hover { color: #ffc84a; }
+
+/* Games: live ones only by their red status, the open one by the cyan edge. */
+.match-card.match-live { border: 0; }
+.match-main { padding: 11px 14px; gap: 7px; }
+.match-main:hover { background: none; }
+.match-head { color: rgba(238, 246, 248, .5); }
+.match-score { color: #eef6f8; }
+.match-channels { gap: 8px; padding: 12px 14px 14px; border-top: 1px solid rgba(255, 255, 255, .05); }
+.match-channel { border: 0; border-radius: 10px; background: rgba(255, 255, 255, .05); padding: 7px 10px; transition: background .15s; }
+.match-channel:hover:not(:disabled) { background: rgba(47, 231, 242, .1); }
+.match-tv { display: flex; flex-direction: column; gap: 7px; }
+.match-tv-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .6px; color: rgba(238, 246, 248, .45); }
+.match-tv-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.match-tv-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border: 0; border-radius: 999px;
+  background: rgba(255, 255, 255, .07); color: #dbe4f0; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer;
+  transition: background .15s var(--ease), color .15s var(--ease);
+}
+.match-tv-chip svg { opacity: .6; flex: none; }
+.match-tv-chip:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.match-tv-chip.here { background: rgba(47, 231, 242, .14); color: #2fe7f2; }
+.match-tv-chip.here svg { opacity: 1; }
+.match-tv-chip.here:hover { background: rgba(47, 231, 242, .22); }
+.match-tv-note { font-size: 11.5px; color: rgba(238, 246, 248, .38); }
+
+/* Preview: the video area, the channel with its sources, the guide. */
+.livetv-preview .hole.idle {
+  background: radial-gradient(120% 90% at 50% 0%, rgba(47, 231, 242, .05), transparent 60%), #0f1219;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .05);
+}
+.livetv-preview .hole-placeholder { color: rgba(238, 246, 248, .45); font-size: 14px; }
+.preview-title { gap: 14px; flex-wrap: wrap; }
+.preview-title img { width: 64px; max-height: 46px; }
+.preview-name { flex: 1 1 160px; min-width: 0; }
+.preview-name h2 { font-size: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.preview-name .small { color: rgba(238, 246, 248, .45); }
+.channel-sources {
+  display: flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 11px; background: rgba(255, 255, 255, .05);
+  max-width: 100%; animation: fade-in .18s var(--ease);
+}
+.channel-sources button {
+  padding: 7px 13px; border: 0; border-radius: 8px; background: transparent; color: rgba(238, 246, 248, .65);
+  font: inherit; font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background .15s var(--ease), color .15s var(--ease);
+}
+.channel-sources button:hover:not(:disabled):not(.active) { background: rgba(255, 255, 255, .07); color: #eef6f8; }
+.channel-sources button.active { background: #2fe7f2; color: #03141a; font-weight: 600; }
+.channel-sources button:disabled { cursor: default; opacity: .5; }
+.epg-item {
+  border: 0; background: linear-gradient(180deg, rgba(255, 255, 255, .03), rgba(255, 255, 255, .012)), #11141c;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .04);
+}
+.epg-item.now {
+  background: linear-gradient(90deg, rgba(47, 231, 242, .10), rgba(47, 109, 192, .05)), #11141c;
+  box-shadow: inset 0 0 0 1px rgba(47, 231, 242, .28);
+}
+.epg-badge { color: #03141a; background: #2fe7f2; }
+.epg-time span { color: rgba(238, 246, 248, .45); }
+.epg-desc { color: rgba(238, 246, 248, .7); }
+/* Smaller windows: narrower categories and preview, so nothing is cut on the right. */
+@media (max-width: 1280px) {
+  .livetv { --preview-w: clamp(320px, calc(40vh * 16 / 9), 44vw); grid-template-columns: 220px minmax(260px, 1fr) calc(var(--preview-w) + 36px); }
+  .livetv-panel-title { flex-basis: 220px; }
+  .livetv-header .search-bar { gap: 8px; }
+  .addon-picker { flex-basis: 190px; }
+  .livetv-m3u span { display: none; }
+  .livetv-m3u { padding: 0 13px; }
+}
+
+/* Settings → Início: catalogs shown on Home (drag to reorder) and the ones turned off. */
+.catalog-list-head { display: flex; align-items: baseline; gap: 12px; margin: 18px 0 8px; font-size: 14px; font-weight: 600; color: #dbe4f0; }
+.catalog-list-head .small { font-weight: 400; }
+.sortable { position: relative; }
+.sortable-row { transition: transform .18s var(--ease); will-change: transform; }
+.sortable-row > .catalog-pref { cursor: grab; }
+.sortable-row.held { position: relative; z-index: 5; }
+.sortable-row.held > .catalog-pref {
+  cursor: grabbing; background: linear-gradient(90deg, rgba(47, 231, 242, .12), rgba(47, 109, 192, .06)), #141822;
+  box-shadow: inset 0 0 0 1px rgba(47, 231, 242, .4), 0 14px 32px rgba(0, 0, 0, .5); transform: scale(1.015);
+}
+.catalog-pref { transition: box-shadow .15s var(--ease), background .15s var(--ease), transform .15s var(--ease), opacity .2s; }
+.sortable:not(.is-sorting) .sortable-row > .catalog-pref:hover { box-shadow: inset 0 0 0 1px rgba(47, 231, 242, .16); }
+.sort-handle { display: grid; place-items: center; width: 18px; flex: none; margin-inline-end: -4px; color: rgba(238, 246, 248, .3); transition: color .15s; }
+.sortable-row:hover .sort-handle, .sortable-row.held .sort-handle { color: #2fe7f2; }
+body.sorting, body.sorting * { cursor: grabbing !important; user-select: none !important; }
+.catalogs-off .catalog-pref { opacity: .7; }
+.catalogs-off .catalog-pref:hover { opacity: 1; }
+.catalog-empty { padding: 12px 4px; }

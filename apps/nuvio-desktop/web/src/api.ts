@@ -236,7 +236,9 @@ export const api = {
   pluginsSetEnabled: (enabled: boolean) => invoke<PluginsView>("plugins_set_enabled", { enabled }),
   pluginsSetScraperEnabled: (key: string, enabled: boolean) => invoke<PluginsView>("plugins_set_scraper_enabled", { key, enabled }),
   pluginsRemove: (key: string) => invoke<PluginsView>("plugins_remove", { key }),
-  liveTvMatches: (tzOffsetMinutes: number) => invoke<{ matches: SportsMatch[]; error: string | null }>("livetv_matches", { tzOffsetMinutes }),
+  /** A team/league image of "Jogos de hoje", fetched by the app (the image server refuses the WebView). */
+  liveTvLogo: (url: string) => invoke<ArrayBuffer>("livetv_logo", { url }),
+  liveTvMatches: (tzOffsetMinutes: number) => invoke<{ matches: SportsMatch[]; error: string | null; source: "futebolnatv" | "espn" }>("livetv_matches", { tzOffsetMinutes }),
   liveTvMatchChannels: (matchId: string, channels: { key: string; name: string; genres: string[]; logo: string | null }[], tzOffsetMinutes: number) =>
     invoke<MatchChannel[]>("livetv_match_channels", { matchId, channels, tzOffsetMinutes }),
   m3uAdd: (name: string, source: string) => invoke<M3uPlaylist[]>("m3u_add", { name, source }),

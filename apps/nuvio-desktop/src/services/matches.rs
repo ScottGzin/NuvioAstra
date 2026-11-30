@@ -1,5 +1,7 @@
-//! Live TV → "Jogos de hoje" (from aelrased's proposal): the day's games with scores, from ESPN's
-//! public scoreboard (no key, nothing from the channel addons). "Onde passa" — only when the user
+//! Live TV → "Jogos de hoje" (from aelrased's proposal): today's football games with scores and the
+//! Brazilian TV channels showing them, read from FutebolnaTV's public page (its robots.txt allows
+//! it; one page every 5 minutes at most). Should it fail, ESPN's public scoreboard of the main
+//! football leagues is used, without channels. "Onde passa" — only when the user
 //! asks, for one game — reads the guide of up to 16 sports channels (reusing guides already read)
 //! and lists the ones whose programs name both teams around kick-off. Nothing is guessed from a
 //! channel's name alone.
@@ -18,11 +20,16 @@ const CACHE_FOR: Duration = Duration::from_secs(5 * 60);
 /// Guides read for one "Onde passa".
 const MAX_GUIDES: usize = 16;
 
+fn futebolnatv_root() -> &'static str {
+    option_env!("NUVIO_FUTEBOL_API_URL").unwrap_or("https://www.futebolnatv.com.br")
+}
+
 fn espn_root() -> &'static str {
     option_env!("NUVIO_ESPN_API_URL").unwrap_or("https://site.api.espn.com/apis/site/v2/sports")
 }
 
-/// ESPN league path, name, and whether the event is one race/card (F1, UFC) rather than two teams.
+/// ESPN league path, name, and whether the event is one race/card rather than two teams (the
+/// fallback when FutebolnaTV cannot be read: football only, as the page).
 const LEAGUES: &[(&str, &str, bool)] = &[
     ("soccer/bra.1", "Brasileirão Série A", false),
     ("soccer/bra.2", "Brasileirão Série B", false),
@@ -37,11 +44,6 @@ const LEAGUES: &[(&str, &str, bool)] = &[
     ("soccer/ger.1", "Bundesliga", false),
     ("soccer/fra.1", "Ligue 1", false),
     ("soccer/ksa.1", "Saudi Pro League", false),
-    ("basketball/nba", "NBA", false),
-    ("football/nfl", "NFL", false),
-    ("hockey/nhl", "NHL", false),
-    ("mma/ufc", "UFC", true),
-    ("racing/f1", "Fórmula 1", true),
 ];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -67,6 +69,9 @@ pub struct Match {
     pub status: String,
     pub home: Option<Team>,
     pub away: Option<Team>,
+    /// TV and streaming channels showing the game (FutebolnaTV: Brazilian ones, as "Premiere 2",
+    /// "SporTV", "Globo"); from the ESPN fallback, what ESPN lists, often nothing.
+    pub broadcasts: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -74,6 +79,8 @@ pub struct Match {
 pub struct MatchesView {
     pub matches: Vec<Match>,
     pub error: Option<String>,
+    /// Where the list came from: `futebolnatv` or `espn`.
+    pub source: &'static str,
 }
 
 // ---------------------------------------------------------------- dates (no date crate)
@@ -124,6 +131,27 @@ fn parse_team(team: &Value) -> Option<Team> {
     Some(Team { name, short, logo, score: None })
 }
 
+/// `competitions[0].broadcasts` (`[{ market, names: [...] }]`), else `geoBroadcasts[].media.shortName`;
+/// the national market first, without repeats.
+fn parse_broadcasts(comp: &Value) -> Vec<String> {
+    let mut list: Vec<(u8, String)> = Vec::new();
+    for b in comp.get("broadcasts").and_then(Value::as_array).into_iter().flatten() {
+        let rank = if b.get("market").and_then(Value::as_str) == Some("national") { 0 } else { 1 };
+        for name in b.get("names").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(n) = text(Some(name)) { list.push((rank, n)); }
+        }
+    }
+    if list.is_empty() {
+        for g in comp.get("geoBroadcasts").and_then(Value::as_array).into_iter().flatten() {
+            let rank = if g.pointer("/market/type").and_then(Value::as_str).is_some_and(|t| t.eq_ignore_ascii_case("national")) { 0 } else { 1 };
+            if let Some(n) = g.pointer("/media/shortName").and_then(|v| text(Some(v))) { list.push((rank, n)); }
+        }
+    }
+    list.sort_by_key(|(rank, _)| *rank);
+    let mut seen = std::collections::HashSet::new();
+    list.into_iter().map(|(_, n)| n).filter(|n| seen.insert(n.to_lowercase())).collect()
+}
+
 fn parse_event(league: (&str, &str, bool), event: &Value, league_logo: Option<&str>) -> Option<Match> {
     let comp = event.get("competitions")?.as_array()?.first()?;
     let kind = event.get("status").or_else(|| comp.get("status"))?.get("type")?;
@@ -152,6 +180,7 @@ fn parse_event(league: (&str, &str, bool), event: &Value, league_logo: Option<&s
         status: text(kind.get("shortDetail")).or_else(|| text(kind.get("detail"))).unwrap_or_default(),
         home,
         away,
+        broadcasts: parse_broadcasts(comp),
     })
 }
 
@@ -160,10 +189,176 @@ pub fn parse_scoreboard(league: (&str, &str, bool), body: &Value) -> Vec<Match> 
     body.get("events").and_then(Value::as_array).into_iter().flatten().filter_map(|e| parse_event(league, e, logo.as_deref())).collect()
 }
 
+// ---------------------------------------------------------------- FutebolnaTV
+
+fn between<'a>(text: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let from = text.find(start)? + start.len();
+    let to = text[from..].find(end)? + from;
+    Some(&text[from..to])
+}
+
+fn attr<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    between(text, &format!("{name}=\""), "\"")
+}
+
+/// Text of an HTML fragment: tags dropped, the usual entities decoded, spaces collapsed.
+fn plain_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.replace("&#39;", "'").replace("&#039;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&");
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// "PREMIERE 2" → "Premiere 2", "SPORTV" → "SporTV", "ESPN 3" stays.
+fn channel_name(raw: &str) -> String {
+    const UPPER: &[&str] = &["ESPN", "TNT", "HBO", "SBT", "TV", "GE", "CNN", "DAZN", "UFC", "NBA", "TV5", "RTP", "N1", "FC", "PPV", "SBT", "BR"];
+    const SPECIAL: &[(&str, &str)] = &[("SPORTV", "SporTV"), ("YOUTUBE", "YouTube"), ("CAZÉTV", "CazéTV"), ("CAZETV", "CazéTV"), ("ONEFOOTBALL", "OneFootball"), ("BANDSPORTS", "BandSports"), ("XSPORTS", "XSports")];
+    raw.split_whitespace()
+        .map(|w| {
+            if let Some((_, nice)) = SPECIAL.iter().find(|(k, _)| k.eq_ignore_ascii_case(w)) {
+                return nice.to_string();
+            }
+            if UPPER.contains(&w.to_uppercase().as_str()) || w.chars().any(|c| c.is_ascii_digit()) && w.len() <= 3 {
+                return w.to_uppercase();
+            }
+            let lower = w.to_lowercase();
+            let mut chars = lower.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().chain(chars).collect(),
+                None => String::new(),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_team_html(block: &str) -> Option<Team> {
+    let name = plain_text(between(block, "class=\"m-name\">", "</span>")?);
+    if name.is_empty() {
+        return None;
+    }
+    let logo = block.find("<img").and_then(|i| attr(&block[i..], "src")).map(str::to_string);
+    let score = between(block, "class=\"m-score\">", "</span>").map(plain_text).filter(|v| !v.is_empty());
+    Some(Team { short: name.clone(), name, logo, score })
+}
+
+fn parse_article(article: &str) -> Option<Match> {
+    let slot = attr(article, "data-slot")?;
+    let start_ms = attr(article, "data-ts")?.trim().parse::<i64>().ok()? * 1000;
+    let state = match attr(article, "data-status").unwrap_or("") {
+        "live" => "live",
+        "final" | "finished" | "ft" => "finished",
+        _ => "upcoming",
+    };
+    let head = between(article, "class=\"m-head\">", "</div>").unwrap_or("");
+    let league = between(head, "<b>", "</b>").map(plain_text).unwrap_or_default();
+    let league_logo = head.find("<img").and_then(|i| attr(&head[i..], "src")).map(str::to_string);
+    let clock = between(article, "class=\"m-time\">", "</div>").unwrap_or("");
+    let strong = between(clock, "<strong>", "</strong>").map(plain_text).unwrap_or_default();
+    let small = between(clock, "<small>", "</small>").map(plain_text).unwrap_or_default();
+    let status = match state {
+        "live" if strong.eq_ignore_ascii_case("INT") => "Intervalo".to_string(),
+        "live" => strong,
+        "finished" => if small.is_empty() { strong } else { small },
+        _ => String::new(),
+    };
+    let teams_html = between(article, "class=\"m-teams\">", "class=\"m-channels").unwrap_or("");
+    let teams: Vec<Team> = teams_html.split("class=\"m-team").skip(1).filter_map(parse_team_html).collect();
+    let mut broadcasts: Vec<String> = Vec::new();
+    if let Some(i) = article.find("class=\"m-channels") {
+        for span in article[i..].split("<span").skip(1) {
+            let Some(b) = between(span, "<b>", "</b>").map(plain_text).filter(|b| !b.is_empty()) else { continue };
+            let extra = between(span, "<small>", "</small>").map(plain_text).filter(|v| !v.is_empty());
+            let name = match extra {
+                Some(e) => format!("{} ({})", channel_name(&b), channel_name(e.trim_matches(|c| c == '(' || c == ')'))),
+                None => channel_name(&b),
+            };
+            if !broadcasts.contains(&name) {
+                broadcasts.push(name);
+            }
+        }
+    }
+    let (home, away) = (teams.first().cloned(), teams.get(1).cloned());
+    let name = between(article, "aria-label=\"", "\"").map(plain_text).unwrap_or_else(|| teams.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(" x "));
+    Some(Match { id: format!("fnt/{slot}"), league, league_logo, name, start_ms, state, status, home, away, broadcasts })
+}
+
+/// Every game on FutebolnaTV's page (today's, Brazilian time).
+pub fn parse_futebolnatv(html: &str) -> Vec<Match> {
+    html.split("<article class=\"match").skip(1).filter_map(|a| parse_article(a.split("</article>").next().unwrap_or(a))).collect()
+}
+
+async fn fetch_futebolnatv() -> Option<Vec<Match>> {
+    let url = format!("{}/", futebolnatv_root());
+    let response = http()
+        .get(&url)
+        .header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36 NuvioAstra")
+        .header("accept-language", "pt-BR,pt;q=0.9")
+        .send()
+        .await
+        .ok()?
+        .error_for_status()
+        .ok()?;
+    let list = parse_futebolnatv(&response.text().await.ok()?);
+    (!list.is_empty()).then_some(list)
+}
+
+/// Team and league images of FutebolnaTV. Its image server refuses what a browser asks for from
+/// another site (`Sec-Fetch-Site: cross-site`, always sent by the WebView), so the app fetches them
+/// itself, only from that server, and keeps them in memory.
+const LOGO_HOST: &str = "https://static.futebolnatv.com.br/";
+const MAX_LOGO: usize = 512 * 1024;
+static LOGOS: Mutex<Option<std::collections::HashMap<String, Vec<u8>>>> = Mutex::new(None);
+
+pub fn logo_allowed(url: &str) -> bool {
+    let test_root = format!("{}/", futebolnatv_root().trim_end_matches('/'));
+    (url.starts_with(LOGO_HOST) || url.starts_with(&test_root)) && !url.contains("..") && !url.contains('@')
+}
+
+pub async fn logo(url: &str) -> Result<Vec<u8>, String> {
+    if !logo_allowed(url) {
+        return Err("endereço de imagem não permitido".into());
+    }
+    if let Some(bytes) = LOGOS.lock().expect("logos").as_ref().and_then(|m| m.get(url)).cloned() {
+        return Ok(bytes);
+    }
+    let response = http()
+        .get(url)
+        .header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36 NuvioAstra")
+        .header("accept", "image/avif,image/webp,image/png,image/*;q=0.8")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    let is_image = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("image/"));
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    if !is_image || bytes.len() > MAX_LOGO {
+        return Err("não é uma imagem".into());
+    }
+    let bytes = bytes.to_vec();
+    let mut cache = LOGOS.lock().expect("logos");
+    let map = cache.get_or_insert_with(Default::default);
+    if map.len() >= 600 {
+        map.clear();
+    }
+    map.insert(url.to_string(), bytes.clone());
+    Ok(bytes)
+}
+
 struct Cache {
     day: String,
     at: Instant,
     matches: Vec<Match>,
+    source: &'static str,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -200,7 +395,12 @@ pub async fn today(now_ms: i64, tz_offset_min: i64) -> MatchesView {
     let day_index = local.div_euclid(86_400_000);
     let day = civil_from_days(day_index);
     if let Some(c) = CACHE.lock().expect("matches").as_ref().filter(|c| c.day == day && c.at.elapsed() < CACHE_FOR) {
-        return MatchesView { matches: c.matches.clone(), error: None };
+        return MatchesView { matches: c.matches.clone(), error: None, source: c.source };
+    }
+    if let Some(mut matches) = fetch_futebolnatv().await {
+        matches.sort_by_key(|m| (match m.state { "live" => 0, "upcoming" => 1, _ => 2 }, m.start_ms));
+        *CACHE.lock().expect("matches") = Some(Cache { day, at: Instant::now(), matches: matches.clone(), source: "futebolnatv" });
+        return MatchesView { matches, error: None, source: "futebolnatv" };
     }
     // ESPN days follow US time: the next day carries this evening's late games in Brazil.
     let ((mut a, fa), (mut b, fb)) = tokio::join!(fetch_day(day.clone()), fetch_day(civil_from_days(day_index + 1)));
@@ -211,11 +411,11 @@ pub async fn today(now_ms: i64, tz_offset_min: i64) -> MatchesView {
     let mut matches: Vec<Match> = a.into_iter().filter(|m| m.start_ms >= start && m.start_ms < end && seen.insert(m.id.clone())).collect();
     matches.sort_by_key(|m| (match m.state { "live" => 0, "upcoming" => 1, _ => 2 }, m.start_ms));
     if matches.is_empty() && fa + fb == 2 * LEAGUES.len() {
-        let stale = CACHE.lock().expect("matches").as_ref().filter(|c| c.day == day).map(|c| c.matches.clone()).unwrap_or_default();
-        return MatchesView { matches: stale, error: Some("Não foi possível buscar os jogos agora.".into()) };
+        let (stale, source) = CACHE.lock().expect("matches").as_ref().filter(|c| c.day == day).map(|c| (c.matches.clone(), c.source)).unwrap_or((Vec::new(), "espn"));
+        return MatchesView { matches: stale, error: Some("Não foi possível buscar os jogos agora.".into()), source };
     }
-    *CACHE.lock().expect("matches") = Some(Cache { day, at: Instant::now(), matches: matches.clone() });
-    MatchesView { matches, error: None }
+    *CACHE.lock().expect("matches") = Some(Cache { day, at: Instant::now(), matches: matches.clone(), source: "espn" });
+    MatchesView { matches, error: None, source: "espn" }
 }
 
 pub fn cached_match(id: &str) -> Option<Match> {
@@ -344,7 +544,8 @@ mod tests {
         let body = json!({ "leagues": [{ "logos": [{ "href": "https://l/bra.png" }] }], "events": [{
             "id": "1", "name": "Flamengo at Palmeiras", "date": "2026-11-26T22:30Z",
             "status": { "type": { "state": "in", "shortDetail": "67'" } },
-            "competitions": [{ "competitors": [
+            "competitions": [{ "broadcasts": [{ "market": "home", "names": ["DAZN SAS"] }, { "market": "national", "names": ["ESPN2", "NBA TV"] }, { "market": "away", "names": ["ESPN2"] }],
+              "competitors": [
                 { "homeAway": "home", "score": "2", "team": { "shortDisplayName": "Palmeiras", "abbreviation": "PAL", "logo": "https://l/pal.png" } },
                 { "homeAway": "away", "score": "1", "team": { "shortDisplayName": "Flamengo", "abbreviation": "FLA" } }
             ] }]
@@ -355,12 +556,52 @@ mod tests {
         assert_eq!((m.state, m.status.as_str(), m.id.as_str()), ("live", "67'", "soccer/bra.1/1"));
         assert_eq!(m.home.as_ref().unwrap().score.as_deref(), Some("2"));
         assert_eq!(m.league_logo.as_deref(), Some("https://l/bra.png"));
+        assert_eq!(m.broadcasts, ["ESPN2", "NBA TV", "DAZN SAS"]);
+        let geo = json!({ "geoBroadcasts": [{ "market": { "type": "Home" }, "media": { "shortName": "KJZZ" } }, { "market": { "type": "National" }, "media": { "shortName": "TNT" } }] });
+        assert_eq!(parse_broadcasts(&geo), ["TNT", "KJZZ"]);
+        assert!(parse_broadcasts(&json!({ "broadcasts": [] })).is_empty());
+    }
+
+    #[test]
+    fn only_futebolnatv_images_are_fetched() {
+        assert!(logo_allowed("https://static.futebolnatv.com.br/upload/teams/a.png"));
+        assert!(!logo_allowed("https://static.futebolnatv.com.br.evil.test/a.png"));
+        assert!(!logo_allowed("https://exemplo.test/a.png"));
+        assert!(!logo_allowed("file:///C:/a.png"));
+    }
+
+    #[test]
+    fn futebolnatv_page_is_read() {
+        let html = r##"<div><article class="match" data-slot="j1" data-ts="1795987800" data-status="live"><a href="/aovivo/x.html" class="m-link" aria-label="Internacional x RB Bragantino"></a>
+<div class="m-head"><img src="https://s/br.png" alt=""><p><b>Brasileirão Série A</b> - Rodada  37</p></div>
+<div class="m-body"><div class="m-time"><strong>49&#39;</strong> <small>18:30</small></div><div class="m-teams">
+<div class="m-team "><img src="https://s/int.png" alt="Internacional"><span class="m-name">Internacional</span><span class="m-score">1</span></div>
+<div class="m-team "><img src="https://s/rbb.png" alt="RB Bragantino"><span class="m-name">RB Bragantino</span><span class="m-score">0</span></div></div></div>
+<div class="m-channels"><span><svg><use href="#i-tv"></use></svg><b>PREMIERE 2</b> </span><span><svg></svg><b>SPORTV</b> </span><span><b>YOUTUBE</b> <small>(ESPN BRASIL)</small></span><span><b>SPORTV</b></span></div></article>
+<article class="match" data-slot="j2" data-ts="1795980600" data-status="final"><div class="m-head"><p><b>Campeonato Inglês</b></p></div><div class="m-body"><div class="m-time"><strong>16:00</strong> <small>FIM</small></div><div class="m-teams">
+<div class="m-team "><span class="m-name">Coritiba</span><span class="m-score">2</span></div><div class="m-team "><span class="m-name">Flamengo</span><span class="m-score">2</span></div></div></div><div class="m-channels"></div></article>
+<article class="match" data-slot="j3" data-ts="1795995000" data-status="upcoming"><div class="m-head"><p><b>Campeonato Argentino</b></p></div><div class="m-time"><strong>20:30</strong> </div><div class="m-teams">
+<div class="m-team "><span class="m-name">Boca Juniors</span></div><div class="m-team "><span class="m-name">Gimnasia L.P.</span></div></div><div class="m-channels"><span><b>DISNEY+</b></span><span><b>ESPN 3</b></span></div></article></div>"##;
+        let list = parse_futebolnatv(html);
+        assert_eq!(list.len(), 3);
+        let live = &list[0];
+        assert_eq!((live.id.as_str(), live.state, live.status.as_str(), live.start_ms), ("fnt/j1", "live", "49'", 1_795_987_800_000));
+        assert_eq!(live.league, "Brasileirão Série A");
+        assert_eq!(live.league_logo.as_deref(), Some("https://s/br.png"));
+        assert_eq!(live.home.as_ref().map(|t| (t.name.as_str(), t.score.as_deref(), t.logo.as_deref())), Some(("Internacional", Some("1"), Some("https://s/int.png"))));
+        assert_eq!(live.away.as_ref().unwrap().name, "RB Bragantino");
+        assert_eq!(live.broadcasts, ["Premiere 2", "SporTV", "YouTube (ESPN Brasil)"]);
+        assert_eq!((list[1].state, list[1].status.as_str(), list[1].home.as_ref().unwrap().score.as_deref()), ("finished", "FIM", Some("2")));
+        assert_eq!((list[2].state, list[2].status.as_str()), ("upcoming", ""));
+        assert!(list[2].home.as_ref().unwrap().score.is_none());
+        assert_eq!(list[2].broadcasts, ["Disney+", "ESPN 3"]);
+        assert!(parse_futebolnatv("<html>nada</html>").is_empty());
     }
 
     #[test]
     fn programs_must_name_both_teams() {
         let team = |n: &str, s: &str| Some(Team { name: n.into(), short: s.into(), logo: None, score: None });
-        let m = Match { id: "x".into(), league: "Brasileirão".into(), league_logo: None, name: "".into(), start_ms: 0, state: "live", status: "".into(), home: team("São Paulo", "SAO"), away: team("Grêmio", "GRE") };
+        let m = Match { id: "x".into(), league: "Brasileirão".into(), league_logo: None, name: "".into(), start_ms: 0, state: "live", status: "".into(), home: team("São Paulo", "SAO"), away: team("Grêmio", "GRE"), broadcasts: vec![] };
         assert_eq!(match_score(&m, "Futebol: São Paulo x Grêmio - ao vivo"), 2);
         assert_eq!(match_score(&m, "Gols do Grêmio"), 1);
         assert!(is_sports_channel(&ChannelLite { key: "k".into(), name: "SporTV 2".into(), genres: vec![], logo: None }));

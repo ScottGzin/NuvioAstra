@@ -12,7 +12,7 @@ import { MatchesPanel } from "../components/MatchesPanel";
 import { usePlayer } from "../player/PlayerContext";
 import { PlayerControls } from "../player/PlayerControls";
 import { PlayerSurface } from "../player/PlayerSurface";
-import type { Channel, ChannelList } from "../types";
+import type { Channel, ChannelList, StreamEntry } from "../types";
 import { addonLabel, locale, t } from "../i18n";
 import { message } from "../rustErrors";
 
@@ -39,6 +39,14 @@ function saveAddons(v: string[] | null) {
   }
 }
 
+/** The streams one channel offers (an addon may join several servers of the same channel):
+ * named by their own text when it tells them apart, otherwise "Fonte 1", "Fonte 2"… */
+function sourceLabels(streams: StreamEntry[]): string[] {
+  const own = streams.map((s) => (s.name ?? "").split("\n")[0].trim() || (s.description ?? "").split("\n")[0].trim());
+  const distinct = new Set(own).size === own.length && own.every((l) => l && l.length <= 28);
+  return own.map((l, i) => (distinct ? l : t("Fonte {n}", { n: i + 1 })));
+}
+
 let channelsCache: ChannelList | null = null;
 // Channels belong to the profile's addons: dropped on a profile or addon change.
 onDataEpoch(() => {
@@ -60,6 +68,8 @@ export function LiveTv() {
   const [current, setCurrent] = useState<Channel | null>(null);
   const [resolving, setResolving] = useState(false);
   const [channelError, setChannelError] = useState<string | null>(null);
+  const [sources, setSources] = useState<StreamEntry[]>([]);
+  const [source, setSource] = useState(0);
   const [reloading, setReloading] = useState(false);
   const [m3u, setM3u] = useState(false);
   const request = useRef(0);
@@ -128,11 +138,15 @@ export function LiveTv() {
     const id = ++request.current;
     setCurrent(channel);
     setChannelError(null);
+    setSources([]);
+    setSource(0);
     setResolving(true);
     try {
       const groups = await api.liveTvResolve(channel.key);
       if (id !== request.current) return;
-      const stream = groups.flatMap((g) => g.streams).find((s) => s.kind === "direct");
+      const direct = groups.flatMap((g) => g.streams).filter((s) => s.kind === "direct");
+      setSources(direct);
+      const stream = direct[0];
       if (!stream) {
         const reason = groups.find((g) => g.error)?.error;
         setChannelError(reason ? t("O addon respondeu com erro: {error}", { error: message(reason) }) : t("O addon não forneceu um stream reproduzível para este canal."));
@@ -151,6 +165,35 @@ export function LiveTv() {
     } finally {
       if (id === request.current) setResolving(false);
     }
+  };
+
+  /** Another server of the channel being watched. */
+  const pick = async (index: number) => {
+    const stream = sources[index];
+    if (!stream || !current || index === source) return;
+    const id = ++request.current;
+    setSource(index);
+    setChannelError(null);
+    setResolving(true);
+    try {
+      await player.play(() => api.playStream(stream.key, null), {
+        title: current.name,
+        subtitle: current.addonName,
+        live: true,
+        view: "embedded",
+        returnTo: "embedded",
+      });
+    } catch (e) {
+      if (id === request.current) setChannelError(errorText(e));
+    } finally {
+      if (id === request.current) setResolving(false);
+    }
+  };
+
+  /** A TV channel named for a game: searched among all channels. */
+  const searchChannel = (name: string) => {
+    setCategory(ALL);
+    setQuery(name);
   };
 
   const toggleFavorite = async (key: string) => {
@@ -199,8 +242,10 @@ export function LiveTv() {
 
   return (
     <div className="livetv">
+      <div className="livetv-backdrop" aria-hidden />
       {m3u && <M3uDialog onClose={() => setM3u(false)} onChanged={playlistsChanged} />}
       <header className="livetv-header">
+        <h1 className="livetv-panel-title">{t("Canais")}</h1>
         <div className="search-bar livetv-search">
           <input type="search" placeholder={t("Buscar canal ou categoria")} value={query} onChange={(e) => setQuery(e.target.value)} aria-label={t("Buscar canal")} />
           <AddonPicker options={addonOptions} selected={activeAddons} onChange={setAddons} />
@@ -243,9 +288,11 @@ export function LiveTv() {
         ))}
       </nav>
 
+      <div className="livetv-divider" aria-hidden />
+
       {category === MATCHES ? (
         <div className="channel-list">
-          <MatchesPanel channels={list?.channels ?? []} onTune={(c) => void tune(c)} />
+          <MatchesPanel channels={list?.channels ?? []} onTune={(c) => void tune(c)} onSearch={searchChannel} />
         </div>
       ) : (
       <div className="channel-list" role="list">
@@ -308,10 +355,27 @@ export function LiveTv() {
             <>
               <div className="preview-title">
                 {current.logo && <img src={current.logo} alt="" />}
-                <div>
+                <div className="preview-name">
                   <h2>{current.name}</h2>
                   <div className="muted small">{t("Origem: {name}", { name: addonLabel(current.addonName) })}</div>
                 </div>
+                {sources.length > 1 && (
+                  <div className="channel-sources" role="radiogroup" aria-label={t("Fontes")} data-testid="channel-sources">
+                    {sourceLabels(sources).map((label, i) => (
+                      <button
+                        key={sources[i].key}
+                        role="radio"
+                        aria-checked={i === source}
+                        className={i === source ? "active" : ""}
+                        onClick={() => void pick(i)}
+                        disabled={resolving && i !== source}
+                        title={[sources[i].name, sources[i].description].filter(Boolean).join("\n") || label}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
               {resolving && <div className="muted">{t("Resolvendo o stream deste canal…")}</div>}
               {(channelError || player.error) && <div className="row-error">{channelError ?? t("Falha ao reproduzir: {error}", { error: player.error ?? "" })}</div>}

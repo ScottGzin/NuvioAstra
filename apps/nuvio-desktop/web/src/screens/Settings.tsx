@@ -37,6 +37,7 @@ import type { ScreenSettings, PlaybackExtras, CatalogChoice, P2pCacheName, P2pPr
 import { LANGUAGES_UI, addonLabel, localizeCatalogTitle, locale, t, useLang, type Lang } from "../i18n";
 import { chooseAppLanguage, chosenLanguage } from "../appLanguage";
 import { message } from "../rustErrors";
+import { SortableRows } from "../components/SortableRows";
 
 type Section = "account" | "home" | "plugins" | "tmdb" | "simkl" | "mdblist" | "discord" | "collections" | "details" | "continue" | "posters" | "addons" | "playback" | "watching" | "controls" | "sources" | "p2p" | "torbox" | "downloads" | "audio" | "subtitles" | "data" | "updates" | "pending";
 
@@ -855,12 +856,34 @@ function HomeSection({ settings, catalogs, update }: {
       delay,
     );
 
+  // Shown on Home on top (in their order), turned off below; the saved order is the two in a row.
+  const isOn = (c: CatalogChoice) => pref(c)?.enabled ?? c.enabled;
+  const active = ordered.filter(isOn);
+  const inactive = ordered.filter((c) => !isOn(c));
+  const reorder = (next: CatalogChoice[]) => saveCatalogs([...next, ...inactive], undefined, 0);
   const move = (index: number, dir: -1 | 1) => {
-    const next = [...ordered];
+    const next = [...active];
     const [item] = next.splice(index, 1);
     next.splice(index + dir, 0, item);
-    saveCatalogs(next, undefined, 0);
+    reorder(next);
   };
+  /** Turned on: goes to the end of the list on top; turned off: to the top of the list below. */
+  const setOn = (c: CatalogChoice, on: boolean) => {
+    const rest = (list: CatalogChoice[]) => list.filter((x) => x.key !== c.key);
+    saveCatalogs(on ? [...active, c, ...rest(inactive)] : [...rest(active), c, ...inactive], { key: c.key, enabled: on }, 0);
+  };
+  const titleField = (c: CatalogChoice) => (
+    <div className="catalog-pref-text">
+      <input
+        className="catalog-title-input"
+        value={pref(c)?.customTitle ?? c.customTitle}
+        placeholder={localizeCatalogTitle(c.defaultTitle)}
+        aria-label={t("Nome de {title}", { title: localizeCatalogTitle(c.defaultTitle) })}
+        onChange={(e) => saveCatalogs(ordered, { key: c.key, customTitle: e.target.value }, 600)}
+      />
+      <span className="muted small">{addonLabel(c.addonName)}</span>
+    </div>
+  );
 
   return (
     <>
@@ -881,28 +904,27 @@ function HomeSection({ settings, catalogs, update }: {
       </div>
       <h2 className="settings-subtitle">{t("Catálogos ({shown} de {total} visíveis)", { shown: ordered.filter((c) => pref(c)?.enabled ?? c.enabled).length, total: ordered.length })}</h2>
       <p className="muted small">{t("Com uma conta Nuvio, a ordem, os nomes e o que fica visível sincronizam sozinhos com os outros aparelhos.")}</p>
-      <div className="settings-group catalogs">
-        {ordered.map((c, index) => {
-          const enabled = pref(c)?.enabled ?? c.enabled;
-          const title = pref(c)?.customTitle ?? c.customTitle;
-          return (
-            <div key={c.key} className={`catalog-pref ${enabled ? "" : "off"}`} data-key={c.key}>
-              <Toggle label={t("Mostrar {title}", { title: localizeCatalogTitle(c.defaultTitle) })} checked={enabled} onChange={(v) => saveCatalogs(ordered, { key: c.key, enabled: v }, 0)} />
-              <div className="catalog-pref-text">
-                <input
-                  className="catalog-title-input"
-                  value={title}
-                  placeholder={localizeCatalogTitle(c.defaultTitle)}
-                  aria-label={t("Nome de {title}", { title: localizeCatalogTitle(c.defaultTitle) })}
-                  onChange={(e) => saveCatalogs(ordered, { key: c.key, customTitle: e.target.value }, 600)}
-                />
-                <span className="muted small">{addonLabel(c.addonName)}</span>
-              </div>
-              <button className="icon-btn" aria-label={t("Subir {title}", { title: localizeCatalogTitle(c.defaultTitle) })} disabled={index === 0} onClick={() => move(index, -1)}>↑</button>
-              <button className="icon-btn" aria-label={t("Descer {title}", { title: localizeCatalogTitle(c.defaultTitle) })} disabled={index === ordered.length - 1} onClick={() => move(index, 1)}>↓</button>
-            </div>
-          );
-        })}
+      <h3 className="catalog-list-head">{t("Na tela Início ({n})", { n: active.length })}<span className="muted small">{t("Segure e arraste para mudar a ordem.")}</span></h3>
+      <SortableRows className="settings-group catalogs" items={active} keyOf={(c) => c.key} onReorder={reorder}>
+        {(c, index, handle) => (
+          <div className="catalog-pref" data-key={c.key}>
+            {handle}
+            <Toggle label={t("Mostrar {title}", { title: localizeCatalogTitle(c.defaultTitle) })} checked onChange={(v) => setOn(c, v)} />
+            {titleField(c)}
+            <button className="icon-btn" aria-label={t("Subir {title}", { title: localizeCatalogTitle(c.defaultTitle) })} disabled={index === 0} onClick={() => move(index, -1)}>↑</button>
+            <button className="icon-btn" aria-label={t("Descer {title}", { title: localizeCatalogTitle(c.defaultTitle) })} disabled={index === active.length - 1} onClick={() => move(index, 1)}>↓</button>
+          </div>
+        )}
+      </SortableRows>
+      <h3 className="catalog-list-head">{t("Desativados ({n})", { n: inactive.length })}</h3>
+      <div className="settings-group catalogs catalogs-off">
+        {!inactive.length && <div className="muted small catalog-empty">{t("Nenhum catálogo desativado.")}</div>}
+        {inactive.map((c) => (
+          <div key={c.key} className="catalog-pref off" data-key={c.key}>
+            <Toggle label={t("Mostrar {title}", { title: localizeCatalogTitle(c.defaultTitle) })} checked={false} onChange={(v) => setOn(c, v)} />
+            {titleField(c)}
+          </div>
+        ))}
       </div>
     </>
   );
