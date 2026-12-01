@@ -7,6 +7,7 @@ import { api, errorText } from "../api";
 import type { SubtitleFontList, SubtitleSettings } from "../types";
 import { ColorField, Row, Slider, Toggle } from "./SettingControls";
 import { t } from "../i18n";
+import { Select } from "./Select";
 
 /** Shown first when installed. Arial has Helvetica's metrics; Helvetica itself is not in Windows. */
 const FEATURED = [
@@ -139,7 +140,7 @@ export function SubtitleAppearance({ value: sub, onChange }: Props) {
 
       <Row title={t("Fonte")} description={t("Escolha entre as fontes do Windows ou importe um arquivo TTF ou OTF. A Arial é a mais parecida com a Helvetica.")}>
         <span className="font-field">
-          <select aria-label={t("Fonte da legenda")} data-setting="subtitleFont" value={sub.fontId} style={{ fontFamily: cssFamily(sub.fontId) }} onChange={(e) => set({ fontId: e.target.value })}>
+          <Select aria-label={t("Fonte da legenda")} data-setting="subtitleFont" value={sub.fontId} style={{ fontFamily: cssFamily(sub.fontId) }} onChange={(e) => set({ fontId: e.target.value })}>
             <optgroup label={t("Básicas")}>
               {BUILT_IN.map(([id, label]) => <option key={id} value={id}>{t(label)}</option>)}
             </optgroup>
@@ -159,7 +160,7 @@ export function SubtitleAppearance({ value: sub, onChange }: Props) {
               </optgroup>
             )}
             {(missing || !fonts) && !BUILT_IN.some(([id]) => id === sub.fontId) && <option value={sub.fontId}>{sub.fontId.startsWith("system:") ? sub.fontId.slice(7) : t("Fonte importada")}</option>}
-          </select>
+          </Select>
           <button className="ghost" data-testid="font-import" disabled={busy} onClick={() => void importFont()}>{busy ? "Importando…" : "Importar fonte"}</button>
           {imported && <button className="ghost" data-testid="font-remove" onClick={() => void removeFont()}>{t("Remover")}</button>}
         </span>
@@ -173,11 +174,11 @@ export function SubtitleAppearance({ value: sub, onChange }: Props) {
       <Row title={t("Tamanho")}><Slider label={t("Tamanho da legenda")} value={sub.fontSizeSp} min={6} max={40} onChange={(v) => set({ fontSizeSp: v })} /></Row>
       <Row title={t("Distância da borda inferior")}><Slider label={t("Distância da borda inferior")} value={sub.bottomOffset} min={0} max={200} onChange={(v) => set({ bottomOffset: v })} /></Row>
       <Row title={t("Alinhamento")}>
-        <select aria-label={t("Alinhamento da legenda")} value={sub.align} onChange={(e) => set({ align: e.target.value as SubtitleSettings["align"] })}>
+        <Select aria-label={t("Alinhamento da legenda")} value={sub.align} onChange={(e) => set({ align: e.target.value as SubtitleSettings["align"] })}>
           <option value="left">{t("Esquerda")}</option>
           <option value="center">{t("Centro")}</option>
           <option value="right">{t("Direita")}</option>
-        </select>
+        </Select>
       </Row>
       <Row title={t("Cor do texto")}><ColorField label={t("Cor do texto")} withOpacity value={sub.textColor} onChange={(v) => set({ textColor: v })} /></Row>
       <Row title={t("Negrito")}><Toggle label={t("Negrito")} checked={sub.bold} onChange={(v) => set({ bold: v })} /></Row>

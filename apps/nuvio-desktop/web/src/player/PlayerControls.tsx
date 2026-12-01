@@ -14,6 +14,7 @@ import { EnhanceMenu } from "./EnhanceMenu";
 import { ChapterTicks, ChaptersMenu, PopSelect } from "./PlayerExtras";
 import { reachedEnd } from "./episodes";
 import { t } from "../i18n";
+import { Select } from "../components/Select";
 
 function decimalSpeed(v: number): string {
   return String(v).replace(".", ",");
@@ -267,16 +268,16 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
         <div className="pc-panel">
           {audioMenu}
           {!audioMenu && audio.length > 1 && (
-            <select className="pc-select" aria-label={t("Faixa de áudio")} value={s?.aid ?? "no"} onChange={(e) => void api.playerCommand({ type: "setAudioTrack", id: e.target.value })}>
+            <Select className="pc-select" aria-label={t("Faixa de áudio")} value={s?.aid ?? "no"} onChange={(e) => void api.playerCommand({ type: "setAudioTrack", id: e.target.value })}>
               {audio.map((t) => <option key={t.id} value={String(t.id)}>{trackLabel(t)}</option>)}
-            </select>
+            </Select>
           )}
           {subtitles}
           {!subtitles && subs.length > 0 && (
-            <select className="pc-select" aria-label={t("Legenda")} value={s?.sid && s.sid !== "no" ? s.sid : "no"} onChange={(e) => void api.playerCommand({ type: "setSubtitleTrack", id: e.target.value })}>
+            <Select className="pc-select" aria-label={t("Legenda")} value={s?.sid && s.sid !== "no" ? s.sid : "no"} onChange={(e) => void api.playerCommand({ type: "setSubtitleTrack", id: e.target.value })}>
               <option value="no">{t("Sem legenda")}</option>
               {subs.map((t) => <option key={t.id} value={String(t.id)}>{trackLabel(t)}</option>)}
-            </select>
+            </Select>
           )}
           {!live && (
             <PopSelect

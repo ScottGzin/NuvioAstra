@@ -13,6 +13,7 @@ import {
 } from "../library";
 import type { HistoryEntry, LibraryItem, MetaPreview } from "../types";
 import { locale, t } from "../i18n";
+import { Select } from "../components/Select";
 
 type Section = "continue" | "favorites" | "history" | "downloads";
 const SECTIONS: { id: Section; label: string }[] = [
@@ -135,9 +136,9 @@ function FavoritesSection({ onOpen }: { onOpen(item: MetaPreview): void }) {
         ))}
         <span className="spacer" />
         <label className="muted small" htmlFor="library-sort">{t("Ordenar")}</label>
-        <select id="library-sort" className="select" value={sort} onChange={(e) => setSort(e.target.value as Sort)} data-testid="library-sort">
+        <Select id="library-sort" className="select" value={sort} onChange={(e) => setSort(e.target.value as Sort)} data-testid="library-sort">
           {SORTS.map((s) => <option key={s.id} value={s.id}>{t(s.label)}</option>)}
-        </select>
+        </Select>
       </div>
       {sorted.length === 0 ? (
         <Empty>{t("Nenhum item deste tipo.")}</Empty>

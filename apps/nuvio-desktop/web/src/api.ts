@@ -238,7 +238,8 @@ export const api = {
   pluginsRemove: (key: string) => invoke<PluginsView>("plugins_remove", { key }),
   /** A team/league image of "Jogos de hoje", fetched by the app (the image server refuses the WebView). */
   liveTvLogo: (url: string) => invoke<ArrayBuffer>("livetv_logo", { url }),
-  liveTvMatches: (tzOffsetMinutes: number) => invoke<{ matches: SportsMatch[]; error: string | null; source: "futebolnatv" | "espn" }>("livetv_matches", { tzOffsetMinutes }),
+  /** `day`: -1 yesterday, 0 today, 1 tomorrow. */
+  liveTvMatches: (tzOffsetMinutes: number, day = 0) => invoke<{ matches: SportsMatch[]; error: string | null; source: "futebolnatv" | "espn" }>("livetv_matches", { tzOffsetMinutes, day }),
   liveTvMatchChannels: (matchId: string, channels: { key: string; name: string; genres: string[]; logo: string | null }[], tzOffsetMinutes: number) =>
     invoke<MatchChannel[]>("livetv_match_channels", { matchId, channels, tzOffsetMinutes }),
   m3uAdd: (name: string, source: string) => invoke<M3uPlaylist[]>("m3u_add", { name, source }),

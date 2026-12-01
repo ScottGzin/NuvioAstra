@@ -13,6 +13,7 @@ import { api, errorText } from "../api";
 import type { CollectionCatalogOption, EditCollection, EditFolder } from "../types";
 import { Toggle } from "./SettingControls";
 import { t } from "../i18n";
+import { Select } from "./Select";
 
 const newId = (prefix: string) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 const SAVE_DELAY = 700;
@@ -119,17 +120,17 @@ function FolderEditor({ folder, catalogs, onChange, onRemove, onMove }: {
         ))}
         {folder.otherSources > 0 && <div className="muted small">{t("+ {n} catálogo(s) do TMDB/Trakt mantidos como estão.", { n: folder.otherSources })}</div>}
         <div className="ce-add-source">
-          <select value={pick} onChange={(e) => { setPick(e.target.value); setGenre(""); }} aria-label={t("Catálogo")} data-testid="ce-catalog">
+          <Select value={pick} onChange={(e) => { setPick(e.target.value); setGenre(""); }} aria-label={t("Catálogo")} data-testid="ce-catalog">
             <option value="">{t("Adicionar catálogo…")}</option>
             {catalogs.map((c) => (
               <option key={`${c.addonId}|${c.contentType}|${c.catalogId}`} value={`${c.addonId}|${c.contentType}|${c.catalogId}`}>{`${c.label} — ${c.addonName}`}</option>
             ))}
-          </select>
+          </Select>
           {chosen && chosen.genres.length > 0 && (
-            <select value={genre} onChange={(e) => setGenre(e.target.value)} aria-label={t("Gênero")}>
+            <Select value={genre} onChange={(e) => setGenre(e.target.value)} aria-label={t("Gênero")}>
               <option value="">{t("Todos os gêneros")}</option>
               {chosen.genres.map((g) => <option key={g} value={g}>{g}</option>)}
-            </select>
+            </Select>
           )}
           <button className="ghost" disabled={!chosen} onClick={add} data-testid="ce-add-source">{t("Adicionar")}</button>
         </div>
@@ -233,7 +234,7 @@ export function CollectionsEditor() {
               </button>
               <label className="ce-shape" title={t("Formato das capas")}>
                 <span>{t("Formato das capas")}</span>
-                <select
+                <Select
                   value={shape}
                   disabled={c.folders.length === 0}
                   onChange={(e) => e.target.value && edit(c.id, { folders: c.folders.map((f) => ({ ...f, tileShape: e.target.value })) })}
@@ -242,7 +243,7 @@ export function CollectionsEditor() {
                 >
                   {shape === "" && <option value="">{t("Misto")}</option>}
                   {SHAPES.map(([value, label]) => <option key={value} value={value}>{t(label)}</option>)}
-                </select>
+                </Select>
               </label>
               <button className="icon-btn" aria-label={t("Subir")} title={t("Subir")} disabled={index === 0} onClick={() => change(move(list, index, -1))}>↑</button>
               <button className="icon-btn" aria-label={t("Descer")} title={t("Descer")} disabled={index === list.length - 1} onClick={() => change(move(list, index, 1))}>↓</button>
@@ -257,10 +258,10 @@ export function CollectionsEditor() {
                   </label>
                   <label className="ce-field">
                     <span>{t("Exibição da pasta")}</span>
-                    <select value={c.viewMode} onChange={(e) => edit(c.id, { viewMode: e.target.value })} title={t("Abas com os catálogos em grade, ou uma fileira por catálogo.")}>
+                    <Select value={c.viewMode} onChange={(e) => edit(c.id, { viewMode: e.target.value })} title={t("Abas com os catálogos em grade, ou uma fileira por catálogo.")}>
                       <option value="TABBED_GRID">{t("Abas em grade")}</option>
                       <option value="ROWS">{t("Fileiras")}</option>
-                    </select>
+                    </Select>
                   </label>
                   <label className="ce-field ce-span">
                     <span>{t("Imagem de fundo (endereço)")}</span>

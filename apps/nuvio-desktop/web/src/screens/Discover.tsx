@@ -17,6 +17,7 @@ import { PosterCard } from "../components/PosterCard";
 import { useWhenVisible } from "../components/useInView";
 import type { DiscoverCatalog, MetaPreview } from "../types";
 import { localizeCatalogTitle, t } from "../i18n";
+import { Select } from "../components/Select";
 
 interface Props {
   onOpen(item: MetaPreview): void;
@@ -186,26 +187,26 @@ export function Discover({ onOpen }: Props) {
             {shown && (
             <label className="discover-field">
               <span>{t("Catálogo")}</span>
-              <select className="select pill-select" value={shown.key} onChange={(e) => pick(catalogs.find((c) => c.key === e.target.value))} data-testid="discover-catalog">
+              <Select className="select pill-select" value={shown.key} onChange={(e) => pick(catalogs.find((c) => c.key === e.target.value))} data-testid="discover-catalog">
                 {ofGroup.map((c) => (
                   <option key={c.key} value={c.key}>
                     {new Set(ofGroup.map((x) => x.addonName)).size > 1 ? `${c.addonName} · ${localizeCatalogTitle(c.name)}` : localizeCatalogTitle(c.name)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
             )}
             {shown && shown.genres.length > 0 && (
               <label className="discover-field">
                 <span>{t("Gênero")}</span>
-                <select className="select pill-select" value={genre ?? ""} onChange={(e) => setGenre(e.target.value || null)} data-testid="discover-genre">
+                <Select className="select pill-select" value={genre ?? ""} onChange={(e) => setGenre(e.target.value || null)} data-testid="discover-genre">
                   {!shown.genreRequired && <option value="">{t("Todos")}</option>}
                   {shown.genres.map((g) => (
                     <option key={g} value={g}>
                       {g}
                     </option>
                   ))}
-                </select>
+                </Select>
               </label>
             )}
           </div>

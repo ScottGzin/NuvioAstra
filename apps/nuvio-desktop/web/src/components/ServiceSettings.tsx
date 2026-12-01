@@ -6,6 +6,7 @@ import { t } from "../i18n";
 import { sizeText } from "../sources";
 import type { DebridSettings, DebridStatus, DownloadsFolder, TorboxStatus } from "../types";
 import { Row, Toggle } from "./SettingControls";
+import { Select } from "./Select";
 
 export function TorboxSection({ settings, update }: { settings: DebridSettings; update(change: (s: DebridSettings) => DebridSettings): void }) {
   const [status, setStatus] = useState<TorboxStatus | null>(null);
@@ -144,9 +145,9 @@ function OtherDebridServices() {
       ))}
       {connected.length > 1 && (
         <Row title={t("Serviço preferido")} description={t("Tentado primeiro quando mais de um serviço está conectado.")}>
-          <select aria-label={t("Serviço preferido")} value={status.preferred ?? ""} onChange={(e) => void api.debridSetPreferred(e.target.value).then(setStatus)} data-testid="debrid-preferred">
+          <Select aria-label={t("Serviço preferido")} value={status.preferred ?? ""} onChange={(e) => void api.debridSetPreferred(e.target.value).then(setStatus)} data-testid="debrid-preferred">
             {connected.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
-          </select>
+          </Select>
         </Row>
       )}
     </>

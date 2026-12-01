@@ -314,7 +314,11 @@ export function SubtitleMenu({ snapshot }: { snapshot: PlayerSnapshot }) {
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<"list" | "adjust">("list");
   const root = useRef<HTMLDivElement>(null);
-  const { list, groups, searching, loading, error, choose } = useSubtitles(snapshot, open);
+  const { list, groups: preferredGroups, hidden, searching, loading, error, choose } = useSubtitles(snapshot, open);
+  // Only the preferred languages; the others stay one click away.
+  const [others, setOthers] = useState(false);
+  const groups = others ? [...preferredGroups, ...hidden] : preferredGroups;
+  const hiddenCount = hidden.reduce((n, g) => n + g.choices.length, 0);
   const off = !snapshot.sid || snapshot.sid === "no";
   const ear = useEarSync(snapshot.session);
 
@@ -338,7 +342,9 @@ export function SubtitleMenu({ snapshot }: { snapshot: PlayerSnapshot }) {
 
   let empty: string | null = null;
   if (!snapshot.loaded) empty = t("Aguardando o vídeo carregar…");
-  else if (!searching && !error && !groups.length) {
+  else if (!searching && !error && !groups.length && hiddenCount) {
+    empty = t("Nenhuma legenda nos idiomas preferidos.");
+  } else if (!searching && !error && !groups.length) {
     empty = list?.failed
       ? t("Os addons de legenda não responderam. Abra de novo para tentar outra vez.")
       : list?.addons
@@ -382,6 +388,11 @@ export function SubtitleMenu({ snapshot }: { snapshot: PlayerSnapshot }) {
                     })}
                   </div>
                 ))}
+                {hiddenCount > 0 && (
+                  <button className="pc-level pc-sub-others" data-testid="subtitle-others" onClick={() => setOthers((v) => !v)}>
+                    <b>{others ? t("Mostrar só os idiomas preferidos") : t("Outros idiomas ({n})", { n: hiddenCount })}</b>
+                  </button>
+                )}
                 {searching && snapshot.loaded && <p className="pc-enhance-note">{t("Buscando legendas nos addons…")}</p>}
                 {empty && <p className="pc-enhance-note">{empty}</p>}
                 {error && <p className="pc-enhance-note pc-sub-error" role="alert">{error}</p>}

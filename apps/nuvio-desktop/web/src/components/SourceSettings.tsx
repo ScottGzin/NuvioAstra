@@ -7,6 +7,7 @@ import { api } from "../api";
 import { Row, Toggle } from "./SettingControls";
 import type { SourceSettings } from "../types";
 import { t } from "../i18n";
+import { Select } from "./Select";
 
 const TIMEOUTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 20, 25, 30];
 const REUSE_HOURS = [1, 2, 3, 6, 12, 24, 48, 72, 168];
@@ -37,11 +38,11 @@ export function SourcesSection({ value: s, onChange }: Props) {
     <div className="settings-group" data-testid="sources-settings">
       <h3 className="settings-subhead">{t("Seleção automática")}</h3>
       <Row title={t("Escolher a fonte sozinho")} description={t("Ao abrir um filme ou episódio, a fonte é escolhida e começa a tocar sem você clicar. A lista continua aberta para trocar.")}>
-        <select aria-label={t("Escolher a fonte sozinho")} value={s.autoPlayMode} onChange={(e) => patch({ autoPlayMode: e.target.value as SourceSettings["autoPlayMode"] })} data-setting="autoPlayMode">
+        <Select aria-label={t("Escolher a fonte sozinho")} value={s.autoPlayMode} onChange={(e) => patch({ autoPlayMode: e.target.value as SourceSettings["autoPlayMode"] })} data-setting="autoPlayMode">
           <option value="MANUAL">{t("Não (manual)")}</option>
           <option value="FIRST_STREAM">{t("Primeira fonte pronta")}</option>
           <option value="REGEX_MATCH">{t("Primeira que combina com uma regex")}</option>
-        </select>
+        </Select>
       </Row>
       {s.autoPlayMode === "REGEX_MATCH" && (
         <Row
@@ -54,9 +55,9 @@ export function SourcesSection({ value: s, onChange }: Props) {
       {s.autoPlayMode !== "MANUAL" && (
         <>
           <Row title={t("Tempo de espera")} description={t("Quanto esperar pelos addons antes de escolher entre os que já responderam. 0 espera todos.")}>
-            <select aria-label={t("Tempo de espera")} value={s.autoPlayTimeoutSeconds} onChange={(e) => patch({ autoPlayTimeoutSeconds: Number(e.target.value) })}>
+            <Select aria-label={t("Tempo de espera")} value={s.autoPlayTimeoutSeconds} onChange={(e) => patch({ autoPlayTimeoutSeconds: Number(e.target.value) })}>
               {TIMEOUTS.map((n) => <option key={n} value={n}>{n === 0 ? t("Esperar todos") : `${n} s`}</option>)}
-            </select>
+            </Select>
           </Row>
           {addons.length > 1 && (
             <Row title={t("Addons usados na escolha")} description={t("Nenhum marcado = todos.")}>
@@ -78,14 +79,14 @@ export function SourcesSection({ value: s, onChange }: Props) {
       {s.fallbackOnFailure && (
         <>
           <Row title={t("Máximo de fontes tentadas")}>
-            <select aria-label={t("Máximo de fontes tentadas")} value={s.fallbackMaxSources} onChange={(e) => patch({ fallbackMaxSources: Number(e.target.value) })}>
+            <Select aria-label={t("Máximo de fontes tentadas")} value={s.fallbackMaxSources} onChange={(e) => patch({ fallbackMaxSources: Number(e.target.value) })}>
               {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((n) => <option key={n} value={n}>{n}</option>)}
-            </select>
+            </Select>
           </Row>
           <Row title={t("Tempo para começar")} description={t("Sem começar a tocar nesse tempo, a fonte conta como falha.")}>
-            <select aria-label={t("Tempo para começar")} value={s.fallbackStartupTimeoutSeconds} onChange={(e) => patch({ fallbackStartupTimeoutSeconds: Number(e.target.value) })}>
+            <Select aria-label={t("Tempo para começar")} value={s.fallbackStartupTimeoutSeconds} onChange={(e) => patch({ fallbackStartupTimeoutSeconds: Number(e.target.value) })}>
               {[5, 10, 15, 20, 25, 30, 35, 40, 45].map((n) => <option key={n} value={n}>{n} s</option>)}
-            </select>
+            </Select>
           </Row>
         </>
       )}
@@ -96,9 +97,9 @@ export function SourcesSection({ value: s, onChange }: Props) {
       </Row>
       {s.reuseLastLink && (
         <Row title={t("Validade do link")}>
-          <select aria-label={t("Validade do link")} value={s.reuseLastLinkHours} onChange={(e) => patch({ reuseLastLinkHours: Number(e.target.value) })}>
+          <Select aria-label={t("Validade do link")} value={s.reuseLastLinkHours} onChange={(e) => patch({ reuseLastLinkHours: Number(e.target.value) })}>
             {REUSE_HOURS.map((h) => <option key={h} value={h}>{h < 24 ? `${h} h` : h === 168 ? t("7 dias") : t("{n} dias", { n: h / 24 })}</option>)}
-          </select>
+          </Select>
         </Row>
       )}
 

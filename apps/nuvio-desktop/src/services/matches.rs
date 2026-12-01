@@ -72,6 +72,8 @@ pub struct Match {
     /// TV and streaming channels showing the game (FutebolnaTV: Brazilian ones, as "Premiere 2",
     /// "SporTV", "Globo"); from the ESPN fallback, what ESPN lists, often nothing.
     pub broadcasts: Vec<String>,
+    /// A Brazilian team plays (or it is a Brazilian competition): listed first.
+    pub brazilian: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -181,6 +183,7 @@ fn parse_event(league: (&str, &str, bool), event: &Value, league_logo: Option<&s
         home,
         away,
         broadcasts: parse_broadcasts(comp),
+        brazilian: false,
     })
 }
 
@@ -288,7 +291,7 @@ fn parse_article(article: &str) -> Option<Match> {
     }
     let (home, away) = (teams.first().cloned(), teams.get(1).cloned());
     let name = between(article, "aria-label=\"", "\"").map(plain_text).unwrap_or_else(|| teams.iter().map(|t| t.name.clone()).collect::<Vec<_>>().join(" x "));
-    Some(Match { id: format!("fnt/{slot}"), league, league_logo, name, start_ms, state, status, home, away, broadcasts })
+    Some(Match { id: format!("fnt/{slot}"), league, league_logo, name, start_ms, state, status, home, away, broadcasts, brazilian: false })
 }
 
 /// Every game on FutebolnaTV's page (today's, Brazilian time).
@@ -296,8 +299,17 @@ pub fn parse_futebolnatv(html: &str) -> Vec<Match> {
     html.split("<article class=\"match").skip(1).filter_map(|a| parse_article(a.split("</article>").next().unwrap_or(a))).collect()
 }
 
-async fn fetch_futebolnatv() -> Option<Vec<Match>> {
-    let url = format!("{}/", futebolnatv_root());
+/// FutebolnaTV's page of yesterday (-1), today (0) or tomorrow (1): the only days it shows.
+fn futebolnatv_page(offset: i64) -> &'static str {
+    match offset {
+        -1 => "jogos-ontem",
+        1 => "jogos-amanha",
+        _ => "",
+    }
+}
+
+async fn fetch_futebolnatv(offset: i64) -> Option<Vec<Match>> {
+    let url = format!("{}/{}", futebolnatv_root(), futebolnatv_page(offset));
     let response = http()
         .get(&url)
         .header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36 NuvioAstra")
@@ -355,13 +367,13 @@ pub async fn logo(url: &str) -> Result<Vec<u8>, String> {
 }
 
 struct Cache {
-    day: String,
     at: Instant,
     matches: Vec<Match>,
     source: &'static str,
 }
 
-static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+/// Per day (`YYYYMMDD`): yesterday, today and tomorrow are read separately.
+static CACHE: Mutex<Option<std::collections::HashMap<String, Cache>>> = Mutex::new(None);
 
 fn http() -> &'static reqwest::Client {
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
@@ -390,16 +402,25 @@ async fn fetch_day(day: String) -> (Vec<Match>, usize) {
 }
 
 /// The games of the user's local day (`tz_offset_min` as JavaScript's `getTimezoneOffset`).
-pub async fn today(now_ms: i64, tz_offset_min: i64) -> MatchesView {
+/// The games of the user's yesterday (`offset` -1), today (0) or tomorrow (1).
+pub async fn day_games(now_ms: i64, tz_offset_min: i64, offset: i64) -> MatchesView {
+    let offset = offset.clamp(-1, 1);
     let local = now_ms - tz_offset_min * MINUTE;
-    let day_index = local.div_euclid(86_400_000);
+    let day_index = local.div_euclid(86_400_000) + offset;
     let day = civil_from_days(day_index);
-    if let Some(c) = CACHE.lock().expect("matches").as_ref().filter(|c| c.day == day && c.at.elapsed() < CACHE_FOR) {
+    let remember = |matches: &[Match], source: &'static str| {
+        let mut cache = CACHE.lock().expect("matches");
+        let map = cache.get_or_insert_with(Default::default);
+        map.retain(|d, _| d.as_str() >= civil_from_days(day_index - 3).as_str());
+        map.insert(day.clone(), Cache { at: Instant::now(), matches: matches.to_vec(), source });
+    };
+    if let Some(c) = CACHE.lock().expect("matches").as_ref().and_then(|m| m.get(&day)).filter(|c| c.at.elapsed() < CACHE_FOR) {
         return MatchesView { matches: c.matches.clone(), error: None, source: c.source };
     }
-    if let Some(mut matches) = fetch_futebolnatv().await {
+    if let Some(mut matches) = fetch_futebolnatv(offset).await {
+        mark_brazilian(&mut matches);
         matches.sort_by_key(|m| (match m.state { "live" => 0, "upcoming" => 1, _ => 2 }, m.start_ms));
-        *CACHE.lock().expect("matches") = Some(Cache { day, at: Instant::now(), matches: matches.clone(), source: "futebolnatv" });
+        remember(&matches, "futebolnatv");
         return MatchesView { matches, error: None, source: "futebolnatv" };
     }
     // ESPN days follow US time: the next day carries this evening's late games in Brazil.
@@ -410,16 +431,17 @@ pub async fn today(now_ms: i64, tz_offset_min: i64) -> MatchesView {
     let mut seen = std::collections::HashSet::new();
     let mut matches: Vec<Match> = a.into_iter().filter(|m| m.start_ms >= start && m.start_ms < end && seen.insert(m.id.clone())).collect();
     matches.sort_by_key(|m| (match m.state { "live" => 0, "upcoming" => 1, _ => 2 }, m.start_ms));
+    mark_brazilian(&mut matches);
     if matches.is_empty() && fa + fb == 2 * LEAGUES.len() {
-        let (stale, source) = CACHE.lock().expect("matches").as_ref().filter(|c| c.day == day).map(|c| (c.matches.clone(), c.source)).unwrap_or((Vec::new(), "espn"));
+        let (stale, source) = CACHE.lock().expect("matches").as_ref().and_then(|m| m.get(&day)).map(|c| (c.matches.clone(), c.source)).unwrap_or((Vec::new(), "espn"));
         return MatchesView { matches: stale, error: Some("Não foi possível buscar os jogos agora.".into()), source };
     }
-    *CACHE.lock().expect("matches") = Some(Cache { day, at: Instant::now(), matches: matches.clone(), source: "espn" });
+    remember(&matches, "espn");
     MatchesView { matches, error: None, source: "espn" }
 }
 
 pub fn cached_match(id: &str) -> Option<Match> {
-    CACHE.lock().expect("matches").as_ref()?.matches.iter().find(|m| m.id == id).cloned()
+    CACHE.lock().expect("matches").as_ref()?.values().flat_map(|c| c.matches.iter()).find(|m| m.id == id).cloned()
 }
 
 // ---------------------------------------------------------------- "Onde passa"
@@ -447,6 +469,39 @@ pub struct ChannelRef {
 }
 
 const GENERIC: &[&str] = &["united", "city", "real", "club", "clube", "sporting", "athletic", "atletico", "inter", "state", "university", "town", "county", "rovers", "wanderers", "olympique", "racing", "deportivo", "sport", "sports", "team", "new", "saint", "esporte"];
+
+/// Brazilian competitions (state ones included), by words of the league name.
+const BR_LEAGUES: &[&str] = &["brasileir", "copa do brasil", "supercopa do brasil", "paulista", "carioca", "mineiro", "gaucho", "paranaense", "catarinense", "baiano", "pernambucano", "cearense", "goiano", "copa do nordeste", "copa verde", "brasil serie"];
+
+/// Brazilian clubs (as football sites write them) and the national team: a game with one of them in
+/// any competition (Libertadores, Sul-Americana, friendlies…) counts as Brazilian.
+const BR_TEAMS: &[&str] = &[
+    "brasil", "flamengo", "palmeiras", "corinthians", "sao paulo", "santos", "fluminense", "botafogo", "vasco", "vasco da gama",
+    "gremio", "internacional", "atletico mg", "atletico mineiro", "cruzeiro", "athletico pr", "athletico paranaense", "bahia",
+    "fortaleza", "ceara", "sport", "sport recife", "vitoria", "juventude", "rb bragantino", "red bull bragantino", "bragantino",
+    "mirassol", "coritiba", "goias", "cuiaba", "america mg", "chapecoense", "criciuma", "avai", "ponte preta", "guarani",
+    "novorizontino", "gremio novorizontino", "remo", "paysandu", "operario", "operario pr", "crb", "vila nova", "atletico go",
+    "amazonas", "ferroviaria", "botafogo sp", "ituano", "sampaio correa", "abc", "nautico", "santa cruz", "figueirense",
+    "londrina", "tombense", "volta redonda", "athletic club", "csa", "brusque", "confianca", "ypiranga", "botafogo pb",
+];
+
+pub fn is_brazilian(m: &Match) -> bool {
+    let league = fold(&m.league);
+    if BR_LEAGUES.iter().any(|l| league.split_whitespace().collect::<Vec<_>>().join(" ").contains(l)) {
+        return true;
+    }
+    [&m.home, &m.away].into_iter().flatten().any(|t| {
+        // "Brasil (F)", "Atlético-MG" → "brasil", "atletico mg".
+        let name = fold(&t.name.replace("(F)", "").replace("(f)", "")).split_whitespace().collect::<Vec<_>>().join(" ");
+        BR_TEAMS.contains(&name.as_str())
+    })
+}
+
+fn mark_brazilian(list: &mut [Match]) {
+    for m in list {
+        m.brazilian = is_brazilian(m);
+    }
+}
 
 fn fold(value: &str) -> String {
     let mapped: String = value
@@ -563,6 +618,19 @@ mod tests {
     }
 
     #[test]
+    fn brazilian_games_are_recognised() {
+        let team = |n: &str| Some(Team { name: n.into(), short: n.into(), logo: None, score: None });
+        let game = |league: &str, a: &str, b: &str| Match { id: "x".into(), league: league.into(), league_logo: None, name: "".into(), start_ms: 0, state: "live", status: "".into(), home: team(a), away: team(b), broadcasts: vec![], brazilian: false };
+        assert!(is_brazilian(&game("Brasileirão Série A", "Mirassol", "Athletico PR")));
+        assert!(is_brazilian(&game("Copa Libertadores", "Boca Juniors", "Atlético-MG")));
+        assert!(is_brazilian(&game("Amistoso Feminino", "Japão (F)", "Brasil (F)")));
+        assert!(is_brazilian(&game("Campeonato Paulista", "Ituano", "Novorizontino")));
+        assert!(!is_brazilian(&game("Campeonato Português", "Sporting CP", "FC Porto")));
+        assert!(!is_brazilian(&game("Campeonato Argentino", "Boca Juniors", "Gimnasia L.P.")));
+        assert!(!is_brazilian(&game("Campeonato Inglês", "Arsenal", "Manchester City")));
+    }
+
+    #[test]
     fn only_futebolnatv_images_are_fetched() {
         assert!(logo_allowed("https://static.futebolnatv.com.br/upload/teams/a.png"));
         assert!(!logo_allowed("https://static.futebolnatv.com.br.evil.test/a.png"));
@@ -601,7 +669,7 @@ mod tests {
     #[test]
     fn programs_must_name_both_teams() {
         let team = |n: &str, s: &str| Some(Team { name: n.into(), short: s.into(), logo: None, score: None });
-        let m = Match { id: "x".into(), league: "Brasileirão".into(), league_logo: None, name: "".into(), start_ms: 0, state: "live", status: "".into(), home: team("São Paulo", "SAO"), away: team("Grêmio", "GRE"), broadcasts: vec![] };
+        let m = Match { id: "x".into(), league: "Brasileirão".into(), league_logo: None, name: "".into(), start_ms: 0, state: "live", status: "".into(), home: team("São Paulo", "SAO"), away: team("Grêmio", "GRE"), broadcasts: vec![], brazilian: false };
         assert_eq!(match_score(&m, "Futebol: São Paulo x Grêmio - ao vivo"), 2);
         assert_eq!(match_score(&m, "Gols do Grêmio"), 1);
         assert!(is_sports_channel(&ChannelLite { key: "k".into(), name: "SporTV 2".into(), genres: vec![], logo: None }));

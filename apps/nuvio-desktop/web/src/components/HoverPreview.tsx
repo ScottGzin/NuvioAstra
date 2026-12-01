@@ -9,10 +9,76 @@
 // preview scrolls the page under it, as if the preview were not there; the preview moves with its
 // card and stays open while the pointer is still on it. Opening, a light reflection sweeps once
 // across the artwork.
+//
+// Two buttons beside the facts: save to the Library and mark as watched (the whole title), as on
+// the original's hover card. They only touch the local library (and its sync), never the addons.
 
 import { useEffect, useState } from "react";
+import { api } from "../api";
+import { libraryItemFromPreview, toggleFavorite, useIsFavorite } from "../library";
 import type { MetaPreview } from "../types";
 import { t } from "../i18n";
+
+/** "Biblioteca" and "Assistido" for the title of the preview. */
+function PreviewActions({ item }: { item: MetaPreview }) {
+  const saved = useIsFavorite(item.contentType, item.id);
+  const [watched, setWatched] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api.libraryTitleProgress(item.id).then(
+      (p) => alive && setWatched(p.entries.some((e) => e.season == null && e.episode == null && e.completed)),
+      () => alive && setWatched(false),
+    );
+    return () => {
+      alive = false;
+    };
+  }, [item.id]);
+  const stop = (e: React.SyntheticEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+  };
+  const save = (e: React.MouseEvent) => {
+    stop(e);
+    void toggleFavorite(libraryItemFromPreview(item)).catch(() => {});
+  };
+  const mark = async (e: React.MouseEvent) => {
+    stop(e);
+    if (busy || watched === null) return;
+    const next = !watched;
+    setBusy(true);
+    setWatched(next);
+    try {
+      await api.librarySetWatched(
+        { contentType: item.contentType, id: item.id, name: item.name, poster: item.poster, releaseInfo: item.releaseInfo },
+        [{ season: null, episode: null, videoId: item.id }],
+        next,
+      );
+    } catch {
+      setWatched(!next);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const watchedLabel = watched ? t("Desmarcar como assistido") : t("Marcar como assistido");
+  const savedLabel = saved ? t("Remover da Biblioteca") : t("Salvar na Biblioteca");
+  return (
+    <div className="hover-preview-actions" onPointerDown={(e) => e.stopPropagation()}>
+      <button className={`hp-action ${watched ? "on" : ""}`} aria-pressed={!!watched} aria-label={watchedLabel} title={watchedLabel} data-testid="preview-watched" disabled={watched === null} onClick={(e) => void mark(e)}>
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="8.5" /><path d="m8.4 12.2 2.4 2.4 4.8-5" />
+        </svg>
+      </button>
+      <button className={`hp-action ${saved ? "on" : ""}`} aria-pressed={saved} aria-label={savedLabel} title={savedLabel} data-testid="preview-library" onClick={save}>
+        {saved ? (
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round"><path d="m6 12.5 4 4 8-9" /></svg>
+        ) : (
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round"><path d="M12 5.5v13M5.5 12h13" /></svg>
+        )}
+      </button>
+    </div>
+  );
+}
 
 /** `rect`: where the card is now; `start`: where it was when the preview opened, with the
  * preview's place then (`box`): scrolling moves the preview by exactly as much as the card. */
@@ -193,7 +259,10 @@ export function HoverPreview() {
         {item.logo ? <img className="hover-preview-logo" src={item.logo} alt={item.name} /> : <div className="hover-preview-name">{item.name}</div>}
       </div>
       <div className="hover-preview-body">
-        {facts && <div className="hover-preview-facts">{facts}</div>}
+        <div className="hover-preview-top">
+          <div className="hover-preview-facts">{facts}</div>
+          {!closing && <PreviewActions item={item} />}
+        </div>
         {item.genres.length > 0 && <div className="hover-preview-genres">{item.genres.slice(0, 4).join(" · ")}</div>}
         {item.description ? <p>{item.description}</p> : <p className="muted">{t("Sem sinopse.")}</p>}
       </div>

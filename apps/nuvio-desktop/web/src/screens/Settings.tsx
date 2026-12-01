@@ -6,7 +6,7 @@ import { ReleaseNotes } from "../components/ReleaseNotes";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   AccountLine as AccountIcon, AddonsLine as AddonsIcon, AppearanceLine as AppearanceIcon, LinkLine as IntegrationsIcon, AudioLine as AudioIcon, HomeLine as HomeIcon, P2pLine as P2pIcon,
-  PendingLine as PendingIcon, TorboxLine as TorboxIcon, DownloadsLine as DownloadsIcon, PlaybackLine as PlaybackIcon, ProfileDataLine as ProfileDataIcon, SubtitlesLine as SubtitlesIcon, UpdatesLine as UpdatesIcon,
+  TorboxLine as TorboxIcon, DownloadsLine as DownloadsIcon, PlaybackLine as PlaybackIcon, ProfileDataLine as ProfileDataIcon, SubtitlesLine as SubtitlesIcon, UpdatesLine as UpdatesIcon,
 } from "../components/SidebarIcons";
 import { api, errorText, onRemoteSettingsChanged } from "../api";
 import { AccountPanel } from "../components/AccountPanel";
@@ -38,8 +38,9 @@ import { LANGUAGES_UI, addonLabel, localizeCatalogTitle, locale, t, useLang, typ
 import { chooseAppLanguage, chosenLanguage } from "../appLanguage";
 import { message } from "../rustErrors";
 import { SortableRows } from "../components/SortableRows";
+import { Select } from "../components/Select";
 
-type Section = "account" | "home" | "plugins" | "tmdb" | "simkl" | "mdblist" | "discord" | "collections" | "details" | "continue" | "posters" | "addons" | "playback" | "watching" | "controls" | "sources" | "p2p" | "torbox" | "downloads" | "audio" | "subtitles" | "data" | "updates" | "pending";
+type Section = "account" | "home" | "plugins" | "tmdb" | "simkl" | "mdblist" | "discord" | "collections" | "details" | "continue" | "posters" | "addons" | "playback" | "watching" | "controls" | "sources" | "p2p" | "torbox" | "downloads" | "audio" | "subtitles" | "data" | "updates";
 
 // The menu: a few groups, each opening into its pages (only one group open at a time).
 //   Conta e perfil      who is using the app
@@ -85,7 +86,6 @@ const GROUPS: { id: string; label: string; icon: ReactNode; sections: { id: Sect
   ] },
   { id: "app", label: "Sobre o app", icon: <UpdatesIcon />, sections: [
     { id: "updates", label: "Atualizações", icon: <UpdatesIcon /> },
-    { id: "pending", label: "Ainda não disponível", icon: <PendingIcon /> },
   ] },
 ];
 const SECTIONS = GROUPS.flatMap((g) => g.sections);
@@ -115,7 +115,6 @@ const KEYWORDS: Partial<Record<Section, string>> = {
   torbox: "debrid torbox real-debrid alldebrid premiumize debrid-link chave",
   downloads: "downloads pasta baixar",
   updates: "atualizações versão",
-  pending: "ainda não disponível",
 };
 const groupOf = (s: Section) => GROUPS.find((g) => g.sections.some((x) => x.id === s))!.id;
 
@@ -138,11 +137,11 @@ function LanguageSelect({ value, onChange, special, label }: { value: string | n
   const lang = useLang();
   const known = LANGUAGES.some(([c]) => c.toLowerCase() === (value ?? "").toLowerCase()) || special.some(([c]) => c === (value ?? ""));
   return (
-    <select aria-label={label} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
+    <Select aria-label={label} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
       {special.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
       {!known && value && <option value={value}>{value}</option>}
       {LANGUAGES.map(([code, name]) => <option key={code} value={code}>{languageLabel(code, lang) || name}</option>)}
-    </select>
+    </Select>
   );
 }
 
@@ -380,34 +379,34 @@ export function Settings() {
         {section === "playback" && (
           <div className="settings-group">
             <Row title={t("Modo de imagem padrão")} description={t("Como o vídeo ocupa a tela ao iniciar (pode ser trocado durante a reprodução).")}>
-              <select aria-label={t("Modo de imagem padrão")} data-setting="resizeMode" value={p.resizeMode} onChange={(e) => player((x) => ({ ...x, resizeMode: e.target.value as ResizeModeName }))}>
+              <Select aria-label={t("Modo de imagem padrão")} data-setting="resizeMode" value={p.resizeMode} onChange={(e) => player((x) => ({ ...x, resizeMode: e.target.value as ResizeModeName }))}>
                 <option value="Fit">{t("Ajustar")}</option>
                 <option value="Fill">{t("Preencher")}</option>
                 <option value={t("Zoom")}>{t("Zoom")}</option>
                 <option value="Stretch">{t("Esticar")}</option>
-              </select>
+              </Select>
             </Row>
             <Row title={t("Decodificação de vídeo")} description={t("Prioridade do decodificador (libmpv).")}>
-              <select aria-label={t("Decodificação de vídeo")} data-setting="decoderPriority" value={p.decoderPriority} onChange={(e) => player((x) => ({ ...x, decoderPriority: Number(e.target.value) }))}>
+              <Select aria-label={t("Decodificação de vídeo")} data-setting="decoderPriority" value={p.decoderPriority} onChange={(e) => player((x) => ({ ...x, decoderPriority: Number(e.target.value) }))}>
                 <option value={1}>{t("Hardware, com software como reserva (padrão)")}</option>
                 <option value={0}>{t("Somente hardware")}</option>
                 <option value={2}>{t("Somente software")}</option>
-              </select>
+              </Select>
             </Row>
             <Row title={t("Melhorar imagem")} description={t("Filmes e episódios. O Anime4K muda bastante em 480p e 720p e é sutil em 1080p numa tela 1080p. Se a placa não aguentar, o nível cai sozinho.")}>
-              <select aria-label={t("Melhorar imagem")} data-setting="videoEnhancement" value={p.videoEnhancement} onChange={(e) => player((x) => ({ ...x, videoEnhancement: e.target.value as EnhancementName }))}>
+              <Select aria-label={t("Melhorar imagem")} data-setting="videoEnhancement" value={p.videoEnhancement} onChange={(e) => player((x) => ({ ...x, videoEnhancement: e.target.value as EnhancementName }))}>
                 {ENHANCEMENTS.map((o) => <option key={o.value} value={o.value}>{t(o.label)}</option>)}
-              </select>
+              </Select>
             </Row>
             <Row title={t("Modo do Anime4K")} description={`${t(ANIME_MODES.find((m) => m.value === p.picture.mode)?.hint ?? "")} ${t("Efeitos de traço, nitidez e cores ficam no botão Melhorar imagem, dentro do player.")}`}>
-              <select aria-label={t("Modo do Anime4K")} data-setting="animeMode" value={p.picture.mode} onChange={(e) => player((x) => ({ ...x, picture: { ...x.picture, mode: e.target.value as AnimeModeName } }))}>
+              <Select aria-label={t("Modo do Anime4K")} data-setting="animeMode" value={p.picture.mode} onChange={(e) => player((x) => ({ ...x, picture: { ...x.picture, mode: e.target.value as AnimeModeName } }))}>
                 {ANIME_MODES.map((o) => <option key={o.value} value={o.value}>{t(o.label)}</option>)}
-              </select>
+              </Select>
             </Row>
             <Row title={t("Movimento do vídeo")} description={t("“Sem tremidas” ajusta os 24 quadros ao monitor. “Fluido” mistura quadros vizinhos e pode deixar rastros. Com qualquer um dos dois, a saída HDR (inclusive RTX Video HDR) vira SDR.")}>
-              <select aria-label={t("Movimento do vídeo")} data-setting="motionSmoothing" value={p.motionSmoothing} onChange={(e) => player((x) => ({ ...x, motionSmoothing: e.target.value as MotionName }))}>
+              <Select aria-label={t("Movimento do vídeo")} data-setting="motionSmoothing" value={p.motionSmoothing} onChange={(e) => player((x) => ({ ...x, motionSmoothing: e.target.value as MotionName }))}>
                 {MOTIONS.map((o) => <option key={o.value} value={o.value}>{t(o.label)}</option>)}
-              </select>
+              </Select>
             </Row>
             <Row title={t("NVIDIA RTX Video Super Resolution")} description={t("Requer placa NVIDIA RTX e driver compatível; sem efeito em outras placas. Nos níveis Anime, o Anime4K fica no lugar dela.")}>
               <Toggle label={t("NVIDIA RTX Video Super Resolution")} checked={p.nvidiaRtxSuperResolution} onChange={(v) => player((x) => ({ ...x, nvidiaRtxSuperResolution: v }))} />
@@ -437,9 +436,9 @@ export function Settings() {
             </Row>
             {draft.playback.holdToSpeedEnabled && (
               <Row title={t("Velocidade ao segurar")}>
-                <select aria-label={t("Velocidade ao segurar")} value={draft.playback.holdToSpeedValue} onChange={(e) => extras({ holdToSpeedValue: Number(e.target.value) })}>
+                <Select aria-label={t("Velocidade ao segurar")} value={draft.playback.holdToSpeedValue} onChange={(e) => extras({ holdToSpeedValue: Number(e.target.value) })}>
                   {[1.5, 2, 2.5, 3].map((v) => <option key={v} value={v}>{`${String(v).replace(".", ",")}x`}</option>)}
-                </select>
+                </Select>
               </Row>
             )}
             <Row title={t("Avisos de conteúdo")} description={t("Ao começar um filme ou episódio, mostra por alguns segundos os avisos do guia para pais do IMDb (violência, linguagem…). Só o código IMDb do título é enviado.")}>
@@ -447,14 +446,14 @@ export function Settings() {
             </Row>
             <h3 className="settings-subhead">{t("Buffer e cache")}</h3>
             <Row title={t("Buffer à frente")} description={t("Quanto do vídeo fica guardado adiante. Mais ajuda em internet instável e usa mais memória.")}>
-              <select aria-label={t("Buffer à frente")} value={draft.playback.cacheMb} onChange={(e) => extras({ cacheMb: Number(e.target.value) })}>
+              <Select aria-label={t("Buffer à frente")} value={draft.playback.cacheMb} onChange={(e) => extras({ cacheMb: Number(e.target.value) })}>
                 {[50, 100, 150, 300, 500, 1000, 2000].map((v) => <option key={v} value={v}>{v >= 1000 ? `${v / 1000} GB` : `${v} MB`}{v === 150 ? ` (${t("padrão")})` : ""}</option>)}
-              </select>
+              </Select>
             </Row>
             <Row title={t("Buffer para voltar")} description={t("Quanto do que já passou fica guardado para voltar sem baixar de novo.")}>
-              <select aria-label={t("Buffer para voltar")} value={draft.playback.backCacheMb} onChange={(e) => extras({ backCacheMb: Number(e.target.value) })}>
+              <Select aria-label={t("Buffer para voltar")} value={draft.playback.backCacheMb} onChange={(e) => extras({ backCacheMb: Number(e.target.value) })}>
                 {[25, 50, 100, 200, 500].map((v) => <option key={v} value={v}>{`${v} MB`}{v === 50 ? ` (${t("padrão")})` : ""}</option>)}
-              </select>
+              </Select>
             </Row>
             <Row title={t("Cache em disco")} description={t("Guarda o buffer no disco em vez da memória (útil com buffers grandes). Fica na pasta de dados do app.")}>
               <Toggle label={t("Cache em disco")} checked={draft.playback.diskCache} onChange={(v) => extras({ diskCache: v })} />
@@ -471,15 +470,15 @@ export function Settings() {
         {section === "audio" && (
           <div className="settings-group">
             <Row title={t("Amplificação")} description={t("Aumenta o volume além do máximo (útil em vídeos com áudio baixo). Também ajustável no player.")}>
-              <select aria-label={t("Amplificação")} data-setting="audioGainDb" value={draft.playback.audioGainDb} onChange={(e) => extras({ audioGainDb: Number(e.target.value) })}>
+              <Select aria-label={t("Amplificação")} data-setting="audioGainDb" value={draft.playback.audioGainDb} onChange={(e) => extras({ audioGainDb: Number(e.target.value) })}>
                 {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((v) => <option key={v} value={v}>{v === 0 ? t("Desligada") : `+${v} dB`}</option>)}
-              </select>
+              </Select>
             </Row>
             <Row title={t("Converter para estéreo (downmix)")} description={t("Mistura áudio 5.1/7.1 em dois canais, para fones e caixas estéreo (diálogos mais audíveis).")}>
               <Toggle label={t("Converter para estéreo (downmix)")} checked={draft.playback.downmix} onChange={(v) => extras({ downmix: v })} />
             </Row>
             <Row title={t("Idioma dos trailers")} description={t("O “Assistir trailer” procura no YouTube o trailer nesse idioma (ex.: dublado) ao ser clicado. Sem um vídeo adequado, toca o trailer do addon.")}>
-              <select aria-label={t("Idioma dos trailers")} data-setting="trailerLanguage" value={draft.trailer.language} onChange={(e) => update((s) => ({ ...s, trailer: { language: e.target.value } }), t("Vale para o próximo trailer."), 0)}>
+              <Select aria-label={t("Idioma dos trailers")} data-setting="trailerLanguage" value={draft.trailer.language} onChange={(e) => update((s) => ({ ...s, trailer: { language: e.target.value } }), t("Vale para o próximo trailer."), 0)}>
                 <option value="original">{t("Original do addon")}</option>
                 <option value="pt-BR">{t("Português (Brasil) — dublado")}</option>
                 <option value="pt-PT">{t("Português (Portugal)")}</option>
@@ -490,7 +489,7 @@ export function Settings() {
                 <option value="de">{t("Alemão")}</option>
                 <option value="it">{t("Italiano")}</option>
                 <option value="ja">{t("Japonês")}</option>
-              </select>
+              </Select>
             </Row>
             <Row title={t("Idioma de áudio preferido")} description={t("“Idioma do dispositivo” = {list} neste PC.", { list: view.deviceLanguages.join(", ") || t("não identificado") })}>
               <LanguageSelect label={t("Idioma de áudio preferido")} value={p.preferredAudioLanguage} special={[["device", t("Idioma do dispositivo")], ["default", t("Padrão do arquivo")], ["original", t("Idioma original")]]} onChange={(v) => player((x) => ({ ...x, preferredAudioLanguage: v ?? "device" }))} />
@@ -538,20 +537,20 @@ export function Settings() {
               <Toggle label={t("Informações")} checked={draft.screens.detailsShowInfo} onChange={(v) => screen({ detailsShowInfo: v })} />
             </Row>
             <Row title={t("Episódios")} description={t("Lista com sinopse ou grade de imagens.")}>
-              <select aria-label={t("Episódios")} value={draft.screens.detailsEpisodeStyle} onChange={(e) => screen({ detailsEpisodeStyle: e.target.value as "list" | "grid" })} data-setting="detailsEpisodeStyle">
+              <Select aria-label={t("Episódios")} value={draft.screens.detailsEpisodeStyle} onChange={(e) => screen({ detailsEpisodeStyle: e.target.value as "list" | "grid" })} data-setting="detailsEpisodeStyle">
                 <option value="list">{t("Lista")}</option>
                 <option value="grid">{t("Grade")}</option>
-              </select>
+              </Select>
             </Row>
             <Row title={t("Desfocar episódios não assistidos")} description={t("Vale para o app todo: esconde a imagem e a sinopse dos episódios que você ainda não viu, na tela de detalhes e no Continuar assistindo (evita spoilers).")}>
               <Toggle label={t("Desfocar episódios não assistidos")} checked={draft.screens.detailsBlurUnwatched} onChange={(v) => screen({ detailsBlurUnwatched: v })} />
             </Row>
             <Row title={t("Fundo")}>
-              <select aria-label={t("Fundo")} value={draft.screens.detailsBackground} onChange={(e) => screen({ detailsBackground: e.target.value as "normal" | "cinematic" | "none" })}>
+              <Select aria-label={t("Fundo")} value={draft.screens.detailsBackground} onChange={(e) => screen({ detailsBackground: e.target.value as "normal" | "cinematic" | "none" })}>
                 <option value="normal">{t("Imagem do título")}</option>
                 <option value="cinematic">{t("Cinematográfico (mais escuro e desfocado)")}</option>
                 <option value="none">{t("Sem imagem")}</option>
-              </select>
+              </Select>
             </Row>
           </div>
         )}
@@ -562,11 +561,11 @@ export function Settings() {
               <Toggle label={t("Mostrar Continuar assistindo no Início")} checked={draft.screens.cwVisible} onChange={(v) => screen({ cwVisible: v })} />
             </Row>
             <Row title={t("Estilo")}>
-              <select aria-label={t("Estilo")} value={draft.screens.cwStyle} onChange={(e) => screen({ cwStyle: e.target.value as "card" | "wide" | "poster" })} data-setting="cwStyle">
+              <Select aria-label={t("Estilo")} value={draft.screens.cwStyle} onChange={(e) => screen({ cwStyle: e.target.value as "card" | "wide" | "poster" })} data-setting="cwStyle">
                 <option value="card">{t("Cartão")}</option>
                 <option value="wide">{t("Largo, com informações")}</option>
                 <option value="poster">{t("Pôster")}</option>
-              </select>
+              </Select>
             </Row>
             <Row title={t("Imagem do episódio")} description={t("Usa a imagem do próprio episódio em vez da imagem da série.")}>
               <Toggle label={t("Imagem do episódio")} checked={draft.screens.cwEpisodeThumbnails} onChange={(v) => screen({ cwEpisodeThumbnails: v })} />
@@ -575,18 +574,18 @@ export function Settings() {
               <Toggle label={t("Episódios ainda não lançados")} checked={draft.screens.cwShowUnaired} onChange={(v) => screen({ cwShowUnaired: v })} />
             </Row>
             <Row title={t("Ordem")}>
-              <select aria-label={t("Ordem")} value={draft.screens.cwSort} onChange={(e) => screen({ cwSort: e.target.value as "default" | "streaming" | "split" })} data-setting="cwSort">
+              <Select aria-label={t("Ordem")} value={draft.screens.cwSort} onChange={(e) => screen({ cwSort: e.target.value as "default" | "streaming" | "split" })} data-setting="cwSort">
                 <option value="default">{t("Padrão (mais recentes)")}</option>
                 <option value="streaming">{t("Estilo streaming (começados primeiro)")}</option>
                 <option value="split">{t("Não lançados no fim")}</option>
-              </select>
+              </Select>
             </Row>
             <Row title={t("Ao clicar")}>
-              <select aria-label={t("Ao clicar")} value={draft.screens.cwClick} onChange={(e) => screen({ cwClick: e.target.value as "stream" | "details" | "detailsForUpcoming" })} data-setting="cwClick">
+              <Select aria-label={t("Ao clicar")} value={draft.screens.cwClick} onChange={(e) => screen({ cwClick: e.target.value as "stream" | "details" | "detailsForUpcoming" })} data-setting="cwClick">
                 <option value="stream">{t("Abrir as fontes para continuar")}</option>
                 <option value="details">{t("Abrir a tela de detalhes")}</option>
                 <option value="detailsForUpcoming">{t("Detalhes só para episódios não lançados")}</option>
-              </select>
+              </Select>
             </Row>
             <Row title={t("Perguntar ao abrir o app")} description={t("Ao abrir, oferece continuar o último filme ou episódio que ficou pela metade.")}>
               <Toggle label={t("Perguntar ao abrir o app")} checked={draft.screens.cwResumePrompt} onChange={(v) => screen({ cwResumePrompt: v })} />
@@ -601,9 +600,9 @@ export function Settings() {
             </Row>
             {draft.screens.hoverPreview && (
               <Row title={t("Tempo até a prévia")}>
-                <select aria-label={t("Tempo até a prévia")} value={draft.screens.hoverDelayMs} onChange={(e) => screen({ hoverDelayMs: Number(e.target.value) })}>
+                <Select aria-label={t("Tempo até a prévia")} value={draft.screens.hoverDelayMs} onChange={(e) => screen({ hoverDelayMs: Number(e.target.value) })}>
                   {[500, 1000, 1500, 2000, 2500, 3000, 4000, 5000].map((v) => <option key={v} value={v}>{`${String(v / 1000).replace(".", ",")} s`}</option>)}
-                </select>
+                </Select>
               </Row>
             )}
             <Row title={t("Endereço de pôster personalizado")} description={t("Ex.: RPDB — https://api.ratingposterdb.com/SUA-CHAVE/imdb/poster-default/{imdb_id}.jpg. Aceita {imdb_id}, {tmdb_id}, {tvdb_id}, {kitsu_id}, {type}, {id}; {x?} é opcional e {a|b} usa o primeiro disponível. Sem o código pedido, fica o pôster do addon.")}>
@@ -633,14 +632,14 @@ export function Settings() {
               </div>
             </div>
             <Row title={t("Idioma da interface")} description={t("Aplicado na hora e salvo na sua conta Nuvio: os outros computadores com o Nuvio Astra abrem no mesmo idioma.")}>
-              <select aria-label={t("Idioma da interface")} data-setting="appLanguage" value={chosenLanguage(draft.player.appLanguage)} onChange={(e) => {
+              <Select aria-label={t("Idioma da interface")} data-setting="appLanguage" value={chosenLanguage(draft.player.appLanguage)} onChange={(e) => {
                 const choice = e.target.value as Lang | "device";
                 setDraft((d) => (d ? { ...d, player: { ...d.player, appLanguage: choice === "device" ? "device" : choice === "pt" ? "pt-BR" : choice === "pt-PT" ? "pt" : choice } } : d));
                 void chooseAppLanguage(choice);
               }}>
                 <option value="device">{t("Idioma do dispositivo")}</option>
                 {LANGUAGES_UI.map(([code, name]) => <option key={code} value={code}>{name}</option>)}
-              </select>
+              </Select>
             </Row>
             <Row title={t("Perfil ativo")} description={t("Cada perfil tem suas próprias configurações, como no Nuvio original.")}>
               <span>{view.profile.name}</span>
@@ -668,24 +667,6 @@ export function Settings() {
 
         {section === "updates" && <UpdatesSection />}
 
-        {section === "pending" && (
-          <div className="settings-group">
-            <p className="muted">{t("Recursos do Nuvio original que o Nuvio Astra ainda não tem. Eles aparecem nas Configurações quando forem adicionados — nenhuma opção fica visível sem funcionar.")}</p>
-            <ul className="pending-list">
-              <li><b>{t("Tela de detalhes")}</b> {t("— comentários (dependem do Trakt).")}</li>
-              <li><b>{t("Fontes")}</b> {t("— emblemas personalizados (Fusion).")}</li>
-              <li><b>{t("Próximo episódio")}</b> {t("— tocar sozinho sem escolher a fonte, pré-carregar as fontes e preferir o mesmo grupo de fontes.")}</li>
-              <li><b>{t("Pular introdução e créditos")}</b> {t("— Anime-Skip como serviço extra e envio de novos tempos ao IntroDB (estes dois exigem chave pessoal). Pular com IntroDB e AniSkip já funciona sem chave.")}</li>
-              <li><b>{t("Debrid")}</b> {t("— entrar no TorBox sem copiar a chave e biblioteca na nuvem.")}</li>
-              <li><b>{t("Integrações")}</b> {t("— Trakt.")}</li>
-              <li><b>{t("Servidores de mídia")}</b> {t("— Plex, Jellyfin, Emby e Silo.")}</li>
-              <li><b>{t("Watch Party")}</b> {t("— assistir junto com outras pessoas.")}</li>
-              <li><b>{t("Coleções")}</b> {t("— pastas com listas do Trakt (dependem desse serviço).")}</li>
-              <li><b>{t("Conta e perfis")}</b> {t("— entrar com outro dispositivo (QR), sincronizar chaves de serviços e avatares exclusivos de membros.")}</li>
-              <li><b>{t("Aparência")}</b> {t("— efeito de profundidade dos cards.")}</li>
-            </ul>
-          </div>
-        )}
       </div>
     </div>
   );
@@ -771,19 +752,19 @@ function P2pSection({ settings, update }: { settings: P2pSettings; update(change
         <Toggle label={t("Ocultar estatísticas")} checked={settings.hideTorrentStats} onChange={(v) => update((s) => ({ ...s, hideTorrentStats: v }))} />
       </Row>
       <Row title={t("Perfil de conexão")} description={t("Quantas conexões e requisições o motor abre ao mesmo tempo.")}>
-        <select aria-label={t("Perfil de conexão")} value={settings.torrentProfile} onChange={(e) => update((s) => ({ ...s, torrentProfile: e.target.value as P2pProfileName }))}>
+        <Select aria-label={t("Perfil de conexão")} value={settings.torrentProfile} onChange={(e) => update((s) => ({ ...s, torrentProfile: e.target.value as P2pProfileName }))}>
           <option value={t("SOFT")}>{t("Leve")}</option>
           <option value={t("BALANCED")}>{t("Equilibrado (padrão)")}</option>
           <option value={t("FAST")}>{t("Rápido")}</option>
-        </select>
+        </Select>
       </Row>
       <Row title={t("Tamanho do cache")} description={t("Espaço em disco para partes já baixadas (reaproveitadas ao assistir de novo).")}>
-        <select aria-label={t("Tamanho do cache")} value={settings.cacheSize} onChange={(e) => update((s) => ({ ...s, cacheSize: e.target.value as P2pCacheName }))}>
+        <Select aria-label={t("Tamanho do cache")} value={settings.cacheSize} onChange={(e) => update((s) => ({ ...s, cacheSize: e.target.value as P2pCacheName }))}>
           <option value={t("NONE")}>{t("Sem cache")}</option>
           <option value={t("GB_2")}>{t("2 GB (padrão)")}</option>
           <option value={t("GB_5")}>{t("5 GB")}</option>
           <option value={t("GB_10")}>{t("10 GB")}</option>
-        </select>
+        </Select>
       </Row>
       <Row title={t("Cache em uso")} description={t("Não pode ser limpo durante uma reprodução P2P.")}>
         <span className="account-actions" style={{ marginTop: 0 }}>
@@ -803,14 +784,14 @@ function CardRows({ cards, update }: { cards: ProfileSettings["player"]["cards"]
   return (
     <>
       <Row title={t("Tamanho dos cards")} description={t("Largura dos pôsteres no Início, na pesquisa e na biblioteca.")}>
-        <select aria-label={t("Tamanho dos cards")} data-setting="cardWidth" value={cards.width} onChange={(e) => update({ ...cards, width: Number(e.target.value) })}>
+        <Select aria-label={t("Tamanho dos cards")} data-setting="cardWidth" value={cards.width} onChange={(e) => update({ ...cards, width: Number(e.target.value) })}>
           {CARD_WIDTHS.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
-        </select>
+        </Select>
       </Row>
       <Row title={t("Cantos dos cards")}>
-        <select aria-label={t("Cantos dos cards")} data-setting="cardRadius" value={cards.radius} onChange={(e) => update({ ...cards, radius: Number(e.target.value) })}>
+        <Select aria-label={t("Cantos dos cards")} data-setting="cardRadius" value={cards.radius} onChange={(e) => update({ ...cards, radius: Number(e.target.value) })}>
           {CARD_RADII.map(([v, label]) => <option key={v} value={v}>{t(label)}</option>)}
-        </select>
+        </Select>
       </Row>
       <Row title={t("Pôsteres em paisagem")} description={t("Usa a imagem larga do título nos catálogos, quando o addon tiver.")}>
         <Toggle label={t("Pôsteres em paisagem")} checked={cards.landscape} onChange={(v) => update({ ...cards, landscape: v })} />

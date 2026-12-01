@@ -6,6 +6,7 @@ import { api, errorText } from "../api";
 import { Row, Toggle } from "./SettingControls";
 import type { TmdbSettings, TmdbStatus } from "../types";
 import { t } from "../i18n";
+import { Select } from "./Select";
 
 const LANGUAGES: [string, string][] = [
   ["", "Mesmo idioma do app"],
@@ -120,9 +121,9 @@ export function TmdbSection({ settings, onChange }: { settings: TmdbSettings; on
         <Toggle label={t("Usar o TMDB")} checked={settings.enabled} onChange={(v) => change({ enabled: v })} />
       </Row>
       <Row title={t("Idioma")} description={status ? t("Em uso: {lang}", { lang: status.language }) : undefined}>
-        <select aria-label={t("Idioma do TMDB")} value={settings.language} onChange={(e) => change({ language: e.target.value })} data-setting="tmdbLanguage">
+        <Select aria-label={t("Idioma do TMDB")} value={settings.language} onChange={(e) => change({ language: e.target.value })} data-setting="tmdbLanguage">
           {LANGUAGES.map(([code, label]) => <option key={code} value={code}>{code ? label : t(label)}</option>)}
-        </select>
+        </Select>
       </Row>
       <h3 className="settings-subtitle">{t("O que vem do TMDB")}</h3>
       {PARTS.map(([field, title, description]) => (

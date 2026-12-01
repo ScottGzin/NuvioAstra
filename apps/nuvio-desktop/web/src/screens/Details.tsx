@@ -102,6 +102,8 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [season, setSeason] = useState<number | null>(null);
   const [selected, setSelected] = useState<MetaVideo | "movie" | null>(null);
+  /** The title whose long synopsis is open in full. */
+  const [openDesc, setOpenDesc] = useState<string | null>(null);
   // "Recarregar" of the sources panel: counts clicks for the title/episode shown (0 for another one).
   const [reload, setReload] = useState({ at: "", n: 0 });
   const [reloading, setReloading] = useState(false);
@@ -388,6 +390,22 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
   const seasonAired = episodes.filter((v) => hasAired(v.released));
   const seasonWatched = seasonAired.length > 0 && seasonAired.every((v) => entryFor(v)?.completed);
 
+  const facts = (
+    [
+      [t("Direção"), m.director.join(", ")],
+      [t("Roteiro"), m.writer.join(", ")],
+      [t("Classificação"), m.ageRating],
+      [t("Situação"), m.status && t(STATUS[m.status] ?? m.status)],
+      [t("País"), regionNames(m.country)],
+      [t("Idioma"), languageName(m.language)],
+      [t("Prêmios"), m.awards],
+      [t("Site"), m.website],
+    ] as const
+  ).filter(([, v]) => v);
+  const hasCompanies = (data.extras?.companies.length ?? 0) > 0 || (data.extras?.networks.length ?? 0) > 0;
+  const longDesc = (m.description?.length ?? 0) > 260;
+  const descOpen = openDesc === m.id;
+
   return (
     <div className={`details details-bg-${screens.detailsBackground}`} data-id={m.id} data-content-type={m.contentType}>
       {screens.detailsBackground !== "none" && <div className="details-backdrop" style={m.background ? { backgroundImage: `url("${m.background}")` } : undefined} />}
@@ -395,39 +413,38 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
         <button className="back" onClick={onBack} aria-label={t("Voltar")}>←</button>
         <div className={`details-layout ${selected ? "with-sources" : ""}`}>
         <div className="details-main">
-        <div className="details-head">
-          {m.poster && <img className="details-poster" src={m.poster} alt="" />}
+        <header className="details-head dt-hero">
           <div className="details-info">
             {m.logo ? <img className="details-logo" src={m.logo} alt={m.name} /> : <h1>{m.name}</h1>}
-            <div className="meta-line">
-              {[m.releaseInfo, m.runtime, m.imdbRating && `★ ${m.imdbRating}`, m.ageRating].filter(Boolean).join("   ")}
+            <div className="meta-line dt-meta">
+              {m.releaseInfo && <span>{m.releaseInfo}</span>}
+              {m.runtime && <span>{m.runtime}</span>}
+              {m.ageRating && <span className="dt-age">{m.ageRating}</span>}
+              {m.genres.length > 0 && <span className="dt-genres">{m.genres.slice(0, 4).join(" · ")}</span>}
             </div>
             <ExternalRatings contentType={m.contentType} id={m.id} />
-            {m.genres.length > 0 && <div className="chips">{m.genres.map((g) => <span key={g} className="chip">{g}</span>)}</div>}
-            {m.description && <p className="details-desc">{m.description}</p>}
-            {m.director.length > 0 && <div className="muted">{t("Direção:")} {m.director.join(", ")}</div>}
+            {m.description && (
+              <div className="dt-desc-wrap">
+                <p className={`details-desc ${longDesc && !descOpen ? "clamped" : ""}`}>{m.description}</p>
+                {longDesc && (
+                  <button className="link dt-more" onClick={() => setOpenDesc(descOpen ? null : m.id)}>
+                    {descOpen ? t("Mostrar menos") : t("Ler mais")}
+                  </button>
+                )}
+              </div>
+            )}
             <div className="details-actions">
               {!isSeries && (movieEntry?.inProgress ? (
                 <>
-                  <button className="primary" data-testid="watch" onClick={() => choose("movie")}>▶ {t("Continuar de {time}", { time: clock(movieEntry.positionMs) })}</button>
+                  <button className="primary dt-play" data-testid="watch" onClick={() => choose("movie")}>▶ {t("Continuar de {time}", { time: clock(movieEntry.positionMs) })}</button>
                   <button className="chip" data-testid="watch-from-start" onClick={() => choose("movie", true)}>{t("Assistir do início")}</button>
                 </>
               ) : (
-                <button className="primary" data-testid="watch" onClick={() => choose("movie", true)}>{t("▶ Assistir")}</button>
+                <button className="primary dt-play" data-testid="watch" onClick={() => choose("movie", true)}>{t("▶ Assistir")}</button>
               ))}
               {isSeries && resumeVideo && progress?.resume && (
-                <button className="primary" data-testid="resume-episode" onClick={() => { setSeason(resumeVideo.season); choose(resumeVideo); }}>
+                <button className="primary dt-play" data-testid="resume-episode" onClick={() => { setSeason(resumeVideo.season); choose(resumeVideo); }}>
                   {t("▶ Continuar")} {episodeCode(progress.resume)} · {clock(progress.resume.positionMs)}
-                </button>
-              )}
-              {!isSeries && (
-                <button className={`chip ${movieEntry?.completed ? "active" : ""}`} data-testid="mark-watched" onClick={() => void setWatched(["movie"], !movieEntry?.completed)}>
-                  {movieEntry?.completed ? t("✓ Assistido") : t("Marcar como assistido")}
-                </button>
-              )}
-              {isSeries && (
-                <button className="chip" data-testid="random-episode" title={t("Escolhe um episódio já lançado, de preferência um que você ainda não viu, sem repetir até passar por todos.")} onClick={randomEpisode}>
-                  {t("🔀 Episódio aleatório")}
                 </button>
               )}
               {(data.trailer || localizedTrailer) && (
@@ -435,57 +452,57 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
                   {trailerBusy ? t("Carregando trailer…") : t("▶ Assistir trailer")}
                 </button>
               )}
+              {isSeries && (
+                <button className="chip" data-testid="random-episode" title={t("Escolhe um episódio já lançado, de preferência um que você ainda não viu, sem repetir até passar por todos.")} onClick={randomEpisode}>
+                  {t("🔀 Episódio aleatório")}
+                </button>
+              )}
+              {!isSeries && (
+                <button className={`chip ${movieEntry?.completed ? "active" : ""}`} data-testid="mark-watched" onClick={() => void setWatched(["movie"], !movieEntry?.completed)}>
+                  {movieEntry?.completed ? t("✓ Assistido") : t("Marcar como assistido")}
+                </button>
+              )}
               <FavoriteButton item={libraryItemFromDetails(m)} variant="pill" />
             </div>
-            {!isSeries && movieEntry && (
-              <div className="muted small" data-testid="movie-progress">
-                {movieEntry.completed ? t("✓ Assistido") : [t("{time} assistidos", { time: clock(movieEntry.positionMs) }), remaining(movieEntry)].filter(Boolean).join(" · ")}
+            {!isSeries && movieEntry && !movieEntry.completed && movieEntry.fraction > 0 && (
+              <div className="dt-progress" data-testid="movie-progress">
+                <div className="progress inline"><div style={{ width: `${Math.max(2, movieEntry.fraction * 100)}%` }} /></div>
+                <span>{[t("{time} assistidos", { time: clock(movieEntry.positionMs) }), remaining(movieEntry)].filter(Boolean).join(" · ")}</span>
               </div>
             )}
-            <div className="muted small">{t("Detalhes por")} {addonLabel(data.addonName)}</div>
-            {screens.detailsShowInfo && <dl className="facts">
-              {(
-                [
-                  [t("Classificação"), m.ageRating],
-                  [t("Situação"), m.status && t(STATUS[m.status] ?? m.status)],
-                  [t("Roteiro"), m.writer.join(", ")],
-                  [t("País"), regionNames(m.country)],
-                  [t("Idioma"), languageName(m.language)],
-                  [t("Prêmios"), m.awards],
-                  [t("Site"), m.website],
-                ] as const
-              )
-                .filter(([, v]) => v)
-                .map(([k, v]) => (
-                  <div key={k} className="fact"><dt>{k}</dt><dd>{v}</dd></div>
-                ))}
-            </dl>}
+            {!isSeries && movieEntry?.completed && <div className="dt-progress done" data-testid="movie-progress">{t("✓ Assistido")}</div>}
           </div>
-        </div>
+        </header>
 
         {player.error && <div className="row-error">{t("Falha ao reproduzir:")} {player.error}</div>}
 
         {isSeries && (
-          <section className={`details-section ${seasonPoster ? "with-season-poster" : ""}`}>
-            {seasonPoster && <img className="season-poster" src={seasonPoster} alt={t("Pôster da temporada")} data-testid="season-poster" />}
-            <div className="season-tabs" role="tablist">
-              {data.seasons.map((s) => (
-                <button key={s} role="tab" aria-selected={season === s} className={`chip ${season === s ? "active" : ""}`} onClick={() => setSeason(s)}>
-                  {s === 0 ? t("Especiais") : t("Temporada {season}", { season: s })}
-                </button>
-              ))}
+          <section className="details-section dt-episodes" data-testid="episodes-section">
+            <header className="dt-section-head">
+              {seasonPoster && <img className="season-poster" src={seasonPoster} alt={t("Pôster da temporada")} data-testid="season-poster" />}
+              <div className="dt-section-title">
+                <h2>{t("Episódios")}</h2>
+                <span className="muted small">{t("{n} episódios", { n: episodes.length })}</span>
+              </div>
               {seasonAired.length > 0 && (
-                <button className="chip season-watched" data-testid="mark-season" onClick={() => void setWatched(seasonAired, !seasonWatched)}>
+                <button className={`chip season-watched ${seasonWatched ? "active" : ""}`} data-testid="mark-season" onClick={() => void setWatched(seasonAired, !seasonWatched)}>
                   {seasonWatched ? t("Desmarcar temporada") : t("✓ Marcar temporada como assistida")}
                 </button>
               )}
+            </header>
+            <div className="season-tabs" role="tablist">
+              {data.seasons.map((s) => (
+                <button key={s} role="tab" aria-selected={season === s} className={`season-tab ${season === s ? "active" : ""}`} onClick={() => setSeason(s)}>
+                  {s === 0 ? t("Especiais") : t("Temporada {season}", { season: s })}
+                </button>
+              ))}
             </div>
             <div className={`episodes episodes-${screens.detailsEpisodeStyle}`}>
               {episodes.map((v) => {
                 const e = entryFor(v);
                 const spoiler = screens.detailsBlurUnwatched && !e?.completed && !e?.inProgress;
                 return (
-                  <div key={v.id} className={`episode-wrap ${spoiler ? "spoiler" : ""}`}>
+                  <div key={v.id} className={`episode-wrap ${spoiler ? "spoiler" : ""} ${e?.completed ? "seen" : ""}`}>
                   <button
                     className={`episode-watched ${e?.completed ? "on" : ""}`}
                     aria-label={e?.completed ? t("Desmarcar como assistido") : t("Marcar como assistido")}
@@ -499,16 +516,21 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
                   <button className={`episode ${selected !== "movie" && selected?.id === v.id ? "active" : ""}`} onClick={() => choose(v)} data-episode={`${v.season}:${v.episode}`}>
                     <div className="episode-thumb">
                       {v.thumbnail && <img src={v.thumbnail} alt="" loading="lazy" decoding="async" />}
+                      <span className="episode-num">{v.episode}</span>
+                      <span className="episode-play" aria-hidden>▶</span>
                       {e && !e.completed && e.fraction > 0 && <div className="progress"><div style={{ width: `${Math.max(2, e.fraction * 100)}%` }} /></div>}
                     </div>
                     <div className="episode-text">
-                      <div className="episode-title">{episodeLabel(v)} · {v.title}</div>
-                      {v.released && <div className="muted small">{v.released.slice(0, 10)}</div>}
-                      {e && (
-                        <div className="small episode-progress" data-testid="episode-progress">
-                          {e.completed ? t("✓ Assistido") : t("{time} assistidos", { time: clock(e.positionMs) }) + (remaining(e) ? ` · ${remaining(e)}` : "")}
-                        </div>
-                      )}
+                      <div className="episode-title">{v.title || episodeLabel(v)}</div>
+                      <div className="episode-meta muted small">
+                        <span>{episodeLabel(v)}</span>
+                        {v.released && <span>{new Date(v.released).toLocaleDateString(locale(), { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" })}</span>}
+                        {e && (
+                          <span className="episode-progress" data-testid="episode-progress">
+                            {e.completed ? t("✓ Assistido") : t("{time} assistidos", { time: clock(e.positionMs) }) + (remaining(e) ? ` · ${remaining(e)}` : "")}
+                          </span>
+                        )}
+                      </div>
                       {v.overview && <div className="episode-overview">{v.overview}</div>}
                     </div>
                   </button>
@@ -520,15 +542,15 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
         )}
 
         {screens.detailsShowCast && m.cast.length > 0 && (
-          <section className="details-section">
+          <section className="details-section dt-cast">
             <h2>{t("Elenco")}</h2>
             <div className="cast">
               {m.cast.slice(0, 30).map((p) => {
                 const body = (
                   <>
                     <div className="person-photo">{p.photo ? <img src={p.photo} alt="" loading="lazy" /> : p.name.slice(0, 1)}</div>
-                    <div className="small">{p.name}</div>
-                    {p.role && <div className="muted small">{t(p.role)}</div>}
+                    <div className="person-name">{p.name}</div>
+                    {p.role && <div className="person-role">{t(p.role)}</div>}
                   </>
                 );
                 return p.tmdbId != null && onEntity ? (
@@ -543,13 +565,29 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
 
         <TitleRow title={data.extras?.collectionName ?? t("Coleção")} items={data.extras?.collection ?? []} onOpen={onOpen} testId="tmdb-collection" />
         <TitleRow title={t("Mais como este")} items={data.extras?.moreLikeThis ?? []} onOpen={onOpen} testId="more-like-this" />
-        {((data.extras?.companies.length ?? 0) > 0 || (data.extras?.networks.length ?? 0) > 0) && (
-          <section className="details-section production" data-testid="production">
-            <h2>{t("Produção")}</h2>
-            <dl className="facts production-facts">
-              <Companies label={t("Estúdios")} list={data.extras?.companies ?? []} kind="company" onEntity={onEntity} />
-              <Companies label={t("Canais")} list={data.extras?.networks ?? []} kind="network" onEntity={onEntity} />
-            </dl>
+
+        {(screens.detailsShowInfo || hasCompanies) && (
+          <section className="details-section dt-about" data-testid="about">
+            <h2>{t("Sobre")}</h2>
+            <div className="dt-about-card">
+              {m.poster && <img className="details-poster" src={m.poster} alt="" />}
+              <div className="dt-about-text">
+                {screens.detailsShowInfo && facts.length > 0 && (
+                  <dl className="facts">
+                    {facts.map(([k, v]) => (
+                      <div key={k} className="fact"><dt>{k}</dt><dd>{v}</dd></div>
+                    ))}
+                  </dl>
+                )}
+                {hasCompanies && (
+                  <dl className="facts production-facts production" data-testid="production">
+                    <Companies label={t("Estúdios")} list={data.extras?.companies ?? []} kind="company" onEntity={onEntity} />
+                    <Companies label={t("Canais")} list={data.extras?.networks ?? []} kind="network" onEntity={onEntity} />
+                  </dl>
+                )}
+                <div className="dt-source muted small">{t("Detalhes por")} {addonLabel(data.addonName)}</div>
+              </div>
+            </div>
           </section>
         )}
         </div>

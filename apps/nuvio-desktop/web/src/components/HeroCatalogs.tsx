@@ -3,6 +3,7 @@
 import type { CatalogChoice, HomeCatalogSettings } from "../types";
 import { Row } from "./SettingControls";
 import { addonLabel, localizeCatalogTitle, t } from "../i18n";
+import { Select } from "./Select";
 
 const LIMIT = 2;
 
@@ -50,12 +51,12 @@ export function HeroCatalogs({ home, catalogs, onChange }: Props) {
               : t("O Nuvio não guarda esta escolha na conta. Neste computador, se você mudar no Nuvio, o Astra acompanha.")
           }
         >
-          <select className="hero-catalog" aria-label={t("Catálogo {index} do destaque", { index: slot + 1 })} data-hero-slot={slot} value={chosen[slot] ?? ""} disabled={slot === 1 && !chosen.length} onChange={(e) => choose(slot, e.target.value)}>
+          <Select className="hero-catalog" aria-label={t("Catálogo {index} do destaque", { index: slot + 1 })} data-hero-slot={slot} value={chosen[slot] ?? ""} disabled={slot === 1 && !chosen.length} onChange={(e) => choose(slot, e.target.value)}>
             <option value="">{t("Nenhum")}</option>
             {choices
               .filter((c) => c.key === chosen[slot] || !chosen.includes(c.key))
               .map((c) => <option key={c.key} value={c.key}>{name(c)}</option>)}
-          </select>
+          </Select>
         </Row>
       ))}
     </>

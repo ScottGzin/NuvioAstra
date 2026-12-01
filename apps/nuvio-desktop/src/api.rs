@@ -320,8 +320,8 @@ pub async fn livetv_logo(url: String) -> Result<tauri::ipc::Response, String> {
 
 /// "Jogos de hoje" (ESPN, nothing from the addons).
 #[tauri::command]
-pub async fn livetv_matches(tz_offset_minutes: i64) -> Result<crate::services::matches::MatchesView, String> {
-    Ok(crate::services::matches::today(library::now_ms(), tz_offset_minutes.clamp(-14 * 60, 14 * 60)).await)
+pub async fn livetv_matches(tz_offset_minutes: i64, day: Option<i64>) -> Result<crate::services::matches::MatchesView, String> {
+    Ok(crate::services::matches::day_games(library::now_ms(), tz_offset_minutes.clamp(-14 * 60, 14 * 60), day.unwrap_or(0)).await)
 }
 
 /// "Onde passa": for one game only, on click (at most 16 guides of sports channels).

@@ -77,6 +77,17 @@ export function subtitleGroups(tracks: Track[], options: SubtitleOption[], prefe
   return [...groups.values()].sort((a, b) => rank(a.language) - rank(b.language) || a.name.localeCompare(b.name, "pt-BR"));
 }
 
+/** As the original: only the languages chosen in Settings → Legendas are offered (the first and the
+ * second; "Idioma do dispositivo" is the computer's). With no language chosen ("Nenhuma", "Somente
+ * forçadas"), every language is offered. A track of the file without a language stays. */
+export function onlyPreferred(groups: SubtitleGroup[], allowed: string[]): { shown: SubtitleGroup[]; hidden: SubtitleGroup[] } {
+  const wanted = allowed.map(canonicalLanguage).filter(Boolean);
+  if (!wanted.length) return { shown: groups, hidden: [] };
+  const fits = (g: SubtitleGroup) =>
+    g.language ? wanted.some((w) => w === g.language || w.split("-")[0] === g.language.split("-")[0]) : g.choices.some((c) => c.track);
+  return { shown: groups.filter(fits), hidden: groups.filter((g) => !fits(g)) };
+}
+
 /** The list of one session, asked when a menu opens. */
 export function useSubtitles(snapshot: PlayerSnapshot | null, open: boolean) {
   const session = snapshot?.session;
@@ -86,6 +97,7 @@ export function useSubtitles(snapshot: PlayerSnapshot | null, open: boolean) {
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [preferred, setPreferred] = useState<string[]>([]);
+  const [allowed, setAllowed] = useState<string[]>([]);
   const current = useRef(session);
   current.current = session;
 
@@ -104,6 +116,8 @@ export function useSubtitles(snapshot: PlayerSnapshot | null, open: boolean) {
       if (cancelled) return;
       const p = view.settings.player;
       setPreferred([p.preferredSubtitleLanguage, p.secondaryPreferredSubtitleLanguage ?? "", ...view.deviceLanguages].filter((l) => l && !["none", "device", "forced"].includes(l)));
+      const concrete = (l: string | null) => (l === "device" ? view.deviceLanguages[0] ?? "" : l && !["none", "forced", "default"].includes(l) ? l : "");
+      setAllowed([concrete(p.preferredSubtitleLanguage), concrete(p.secondaryPreferredSubtitleLanguage)].filter(Boolean));
     }, () => {});
     api.playerSubtitles(session).then(
       (found) => {
@@ -149,6 +163,6 @@ export function useSubtitles(snapshot: PlayerSnapshot | null, open: boolean) {
     [session],
   );
 
-  const groups = subtitleGroups(snapshot?.tracks ?? [], list?.options ?? [], preferred);
-  return { list, groups, searching, loading, error, choose };
+  const { shown: groups, hidden } = onlyPreferred(subtitleGroups(snapshot?.tracks ?? [], list?.options ?? [], preferred), allowed);
+  return { list, groups, hidden, searching, loading, error, choose };
 }

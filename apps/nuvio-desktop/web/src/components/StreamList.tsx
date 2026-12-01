@@ -19,6 +19,7 @@ import { autoCandidates, badgesOf, canDownload, passesFilters, SOURCE_FILTERS, t
 import type { StreamEntry, StreamGroup, StreamKind } from "../types";
 import { t } from "../i18n";
 import { message } from "../rustErrors";
+import { Select } from "./Select";
 
 const PENDING: Partial<Record<StreamKind, string>> = {
   debrid: "Debrid — conecte o serviço desta fonte em Configurações → Debrid para abrir",
@@ -214,7 +215,7 @@ export function StreamList({ contentType, id, onPlay, onDownload, reload = 0, on
   return (
     <div className="streams">
       <div className="streams-toolbar" data-testid="streams-toolbar">
-        <select
+        <Select
           className="select pill-select streams-addon"
           aria-label={t("Addon das fontes")}
           value={chosenGroup ?? ""}
@@ -225,7 +226,7 @@ export function StreamList({ contentType, id, onPlay, onDownload, reload = 0, on
           {groups.map((g) => (
             <option key={g.addonName} value={g.addonName}>{`${g.addonName} (${g.streams.length})`}</option>
           ))}
-        </select>
+        </Select>
         <div className="streams-filter-wrap" ref={filtersRef}>
           <button
             className={`chip streams-filter-btn ${filters.length ? "active" : ""}`}

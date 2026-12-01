@@ -4,6 +4,7 @@
 import type { PlayerSettings } from "../types";
 import { Row, Toggle } from "./SettingControls";
 import { decimal, t } from "../i18n";
+import { Select } from "./Select";
 
 const AUTO_KINDS: [string, string][] = [
   ["intro", "Introdução"],
@@ -30,10 +31,10 @@ export function WatchingSettings({ value: p, onChange }: { value: PlayerSettings
         <Range label={t("Considerar assistido a partir de")} value={p.watchedPercent} min={90} max={100} step={1} unit="%" onChange={(v) => onChange((x) => ({ ...x, watchedPercent: v }))} />
       </Row>
       <Row title={t("Mostrar o próximo episódio")} description={t("Quando o cartão aparece no player. Com o tempo do encerramento conhecido, ele aparece junto com os créditos finais.")}>
-        <select aria-label={t("Mostrar o próximo episódio")} value={p.nextEpisodeThresholdMode} onChange={(e) => onChange((x) => ({ ...x, nextEpisodeThresholdMode: e.target.value as PlayerSettings["nextEpisodeThresholdMode"] }))}>
+        <Select aria-label={t("Mostrar o próximo episódio")} value={p.nextEpisodeThresholdMode} onChange={(e) => onChange((x) => ({ ...x, nextEpisodeThresholdMode: e.target.value as PlayerSettings["nextEpisodeThresholdMode"] }))}>
           <option value="PERCENTAGE">{t("Por porcentagem")}</option>
           <option value="MINUTES_BEFORE_END">{t("Por minutos antes do fim")}</option>
-        </select>
+        </Select>
       </Row>
       {percentMode ? (
         <Row title={t("Porcentagem do episódio")}>

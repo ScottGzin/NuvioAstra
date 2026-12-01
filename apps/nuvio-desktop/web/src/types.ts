@@ -207,7 +207,7 @@ export interface PluginScraperView { key: string; repositoryKey: string; name: s
 export interface PluginsView { enabled: boolean; repositories: PluginRepository[]; scrapers: PluginScraperView[]; warning: string | null }
 /** "Jogos de hoje" (ESPN). */
 export interface SportsTeam { name: string; short: string; logo: string | null; score: string | null }
-export interface SportsMatch { id: string; league: string; leagueLogo: string | null; name: string; startMs: number; state: "upcoming" | "live" | "finished"; status: string; home: SportsTeam | null; away: SportsTeam | null; broadcasts: string[] }
+export interface SportsMatch { id: string; league: string; leagueLogo: string | null; name: string; startMs: number; state: "upcoming" | "live" | "finished"; status: string; home: SportsTeam | null; away: SportsTeam | null; broadcasts: string[]; brazilian: boolean }
 export interface MatchChannel { key: string; name: string; logo: string | null; program: string }
 /** An M3U playlist of Live TV (the address itself stays in Rust). */
 export interface M3uPlaylist { id: string; name: string; origin: string; channels: number | null; error: string | null }
