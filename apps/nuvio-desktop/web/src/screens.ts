@@ -9,7 +9,7 @@ import type { MetaPreview, ScreenSettings } from "./types";
 export const SCREEN_DEFAULTS: ScreenSettings = {
   detailsShowCast: true, detailsShowInfo: true, detailsBlurUnwatched: false, detailsEpisodeStyle: "list", detailsBackground: "normal",
   cwVisible: true, cwStyle: "card", cwEpisodeThumbnails: true, cwShowUnaired: true, cwBlurNextUp: false, cwResumePrompt: true,
-  cwSort: "default", cwClick: "stream", hoverPreview: true, hoverDelayMs: 2000, posterPattern: "",
+  cwSort: "default", cwClick: "stream", hoverPreview: true, hoverDelayMs: 500, hoverDelayV2: true, posterPattern: "",
 };
 
 let current: ScreenSettings | null = null;

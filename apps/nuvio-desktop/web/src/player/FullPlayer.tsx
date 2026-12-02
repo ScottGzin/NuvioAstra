@@ -21,6 +21,8 @@ import { AudioMenu, ContentWarnings, EpisodePicker, ShortcutsHelp } from "./Play
 import { startDownload } from "../sources";
 import type { MetaVideo, PlaybackExtras } from "../types";
 import { t } from "../i18n";
+import { PlayerState } from "./PlayerState";
+import { VideoInfo } from "./VideoInfo";
 
 const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3];
 
@@ -40,6 +42,7 @@ export function FullPlayer() {
   const nextAired = next !== null && hasAired(next.released);
   const [panel, setPanel] = useState<Panel | null>(null);
   const [help, setHelp] = useState(false);
+  const [info, setInfo] = useState(false);
   const [extras, setExtras] = useState<PlaybackExtras | null>(null);
   const [gainDb, setGainDb] = useState(0);
   const [downmix, setDownmix] = useState(false);
@@ -176,6 +179,7 @@ export function FullPlayer() {
         case "a": case "A": cycleAudio(); break;
         case "f": case "F": toggleFullscreen(); break;
         case "p": case "P": void togglePip(); break;
+        case "i": case "I": setInfo((v) => !v); break;
         case "n": case "N": openNext(); break;
         case "e": case "E": openEpisodes(); break;
         case "o": case "O": openSources(); break;
@@ -252,6 +256,19 @@ export function FullPlayer() {
     // when something under the pointer changes (a progress bar), which must not keep them up.
     <div className={`full-player ${visible || choosingNext ? "" : "chrome-hidden"}`} onMouseMove={(e) => { if (e.movementX || e.movementY) poke(); }}>
       <div className="player-hit" onPointerDown={onVideoDown} onPointerUp={onVideoUp} onPointerLeave={() => { if (press.current) { window.clearTimeout(press.current.timer); press.current = null; endHold(); } }} onWheel={onWheel} data-testid="player-hit" />
+      {!pip && (
+        <PlayerState
+          snapshot={snapshot}
+          live={live}
+          title={session?.title}
+          subtitle={session?.subtitle}
+          art={meta?.background ?? meta?.poster ?? null}
+          source={session?.source}
+          onRetry={() => void player.retry()}
+          onSources={meta && !live ? openSources : undefined}
+          onBack={() => void leave()}
+        />
+      )}
       <div className="full-player-top">
         <button className="back" onClick={() => void leave()} aria-label={t("Voltar")}>←</button>
         <div>
@@ -268,6 +285,7 @@ export function FullPlayer() {
           <button className="ghost" onClick={() => void togglePip()}>{t("Trazer de volta")}</button>
         </div>
       )}
+      {info && snapshot?.loaded && !pip && <VideoInfo snapshot={snapshot} source={session?.source} onClose={() => setInfo(false)} />}
       <EnhanceNotice key={`notice-${snapshot?.session}`} snapshot={snapshot} />
       {meta && !live && extras?.showParentalGuide !== false && (
         <ContentWarnings key={`warnings-${snapshot?.session}`} id={meta.id} started={!!snapshot?.loaded} />
@@ -278,6 +296,8 @@ export function FullPlayer() {
         fullscreen={player.windowFullscreen}
         onToggleFullscreen={toggleFullscreen}
         onPictureInPicture={() => void togglePip()}
+        onInfo={() => setInfo((v) => !v)}
+        infoOpen={info}
         onDownload={session?.download ? () => void startDownload(session.download!) : undefined}
         subtitles={snapshot ? <SubtitleMenu key={`subtitles-${snapshot.session}`} snapshot={snapshot} /> : undefined}
         audio={snapshot && !live ? <AudioMenu snapshot={snapshot} gainDb={gainDb} onGain={applyGain} downmix={downmix} onDownmix={applyDownmix} /> : undefined}

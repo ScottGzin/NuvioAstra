@@ -16,11 +16,14 @@ import { locale, t } from "../i18n";
 import { Select } from "../components/Select";
 
 type Section = "continue" | "favorites" | "history" | "downloads";
-const SECTIONS: { id: Section; label: string }[] = [
-  { id: "continue", label: "Continuar assistindo" },
-  { id: "favorites", label: "Favoritos" },
-  { id: "history", label: "Histórico" },
-  { id: "downloads", label: "Downloads" },
+const icon = (d: string) => (
+  <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
+);
+const SECTIONS: { id: Section; label: string; icon: React.ReactNode }[] = [
+  { id: "continue", label: "Continuar assistindo", icon: icon("M8 5.5v13l10-6.5-10-6.5Z") },
+  { id: "favorites", label: "Favoritos", icon: icon("M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z") },
+  { id: "history", label: "Histórico", icon: icon("M3.5 12a8.5 8.5 0 1 0 2.5-6M3.5 4v4h4M12 8v4l3 2") },
+  { id: "downloads", label: "Downloads", icon: icon("M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19.5h14") },
 ];
 
 /** Local-library sort options of the original (`availableLibrarySortOptions`, LOCAL). */
@@ -51,9 +54,10 @@ export function Library({ onOpen, onResume, onOpenEntry }: Props) {
     <div className="library">
       <header className="library-header">
         <h1>{t("Biblioteca")}</h1>
-        <div className="season-tabs" role="tablist" aria-label={t("Categorias da Biblioteca")}>
+        <div className="library-tabs" role="tablist" aria-label={t("Categorias da Biblioteca")}>
           {SECTIONS.map((s) => (
-            <button key={s.id} role="tab" aria-selected={section === s.id} className={`chip ${section === s.id ? "active" : ""}`} data-section={s.id} onClick={() => select(s.id)}>
+            <button key={s.id} role="tab" aria-selected={section === s.id} className={`library-tab ${section === s.id ? "active" : ""}`} data-section={s.id} onClick={() => select(s.id)}>
+              {s.icon}
               {t(s.label)}
             </button>
           ))}
@@ -82,11 +86,14 @@ function ContinueSection({ onResume }: { onResume(entry: HistoryEntry): void }) 
   if (!items) return <div className="screen-message">{t("Carregando…")}</div>;
   if (!items.length) return <Empty>{t("Nada em andamento. Filmes e episódios que você começar a assistir aparecem aqui.")}</Empty>;
   return (
+    <>
+    <div className="library-count">{t("{n} em andamento", { n: items.length })}</div>
     <div className="cw-grid" data-testid="library-continue">
       {items.map((e) => (
         <ContinueCard key={e.key} entry={e} onResume={onResume} onRemove={(x) => void removeHistory(x.key)} />
       ))}
     </div>
+    </>
   );
 }
 
@@ -129,11 +136,13 @@ function FavoritesSection({ onOpen }: { onOpen(item: MetaPreview): void }) {
   return (
     <div data-testid="library-favorites">
       <div className="library-toolbar">
+        <div className="library-filter">
         {(["all", "movie", "series"] as const).map((k) => (
-          <button key={k} className={`chip ${kind === k ? "active" : ""}`} aria-pressed={kind === k} onClick={() => { setKind(k); setShown(FAVORITES_STEP); }}>
-            {k === "all" ? t("Todos") : k === "movie" ? t("Filmes") : t("Séries")} <span className="muted">{counts[k]}</span>
+          <button key={k} className={`library-filter-btn ${kind === k ? "active" : ""}`} aria-pressed={kind === k} onClick={() => { setKind(k); setShown(FAVORITES_STEP); }}>
+            {k === "all" ? t("Todos") : k === "movie" ? t("Filmes") : t("Séries")} <span className="count">{counts[k]}</span>
           </button>
         ))}
+        </div>
         <span className="spacer" />
         <label className="muted small" htmlFor="library-sort">{t("Ordenar")}</label>
         <Select id="library-sort" className="select" value={sort} onChange={(e) => setSort(e.target.value as Sort)} data-testid="library-sort">
@@ -211,7 +220,7 @@ function HistorySection({ onResume, onOpenEntry }: { onResume(e: HistoryEntry): 
   if (!items.length) return <Empty>{t("Nenhuma reprodução registrada ainda.")}</Empty>;
   return (
     <div className="history" data-testid="library-history">
-      <div className="muted small library-pad">{t("{total} record(s), most recent first", { total })}</div>
+      <div className="library-count">{t("{total} registro(s), do mais recente ao mais antigo", { total })}</div>
       <ul className="history-list">
         {items.map((e) => (
           <li key={e.key} className="history-item" data-key={e.key}>
@@ -230,7 +239,7 @@ function HistorySection({ onResume, onOpenEntry }: { onResume(e: HistoryEntry): 
                 )}
               </div>
             </button>
-            {e.inProgress && <button className="chip" onClick={() => onResume(e)} data-testid="history-resume">{t("▶ Continuar")}</button>}
+            {e.inProgress && <button className="chip history-resume" onClick={() => onResume(e)} data-testid="history-resume">{t("▶ Continuar")}</button>}
             <button className="icon-btn" aria-label={t("Remover {title} do histórico", { title: e.title })} title={t("Remover do histórico")} data-testid="history-remove" onClick={() => void removeHistory(e.key)}>✕</button>
           </li>
         ))}

@@ -239,6 +239,9 @@ pub struct ScreenSettings {
     // Posters
     pub hover_preview: bool,
     pub hover_delay_ms: i64,
+    /// The 0.5 s hover default was applied once to settings saved before it (absent = not yet).
+    #[serde(default)]
+    pub hover_delay_v2: bool,
     /// `custom_poster_url_pattern` of the original (e.g. an RPDB address with `{imdb_id}`).
     pub poster_pattern: String,
 }
@@ -260,14 +263,31 @@ impl Default for ScreenSettings {
             cw_sort: "default".into(),
             cw_click: "stream".into(),
             hover_preview: true,
-            hover_delay_ms: 2000,
+            hover_delay_ms: 500,
+            hover_delay_v2: true,
             poster_pattern: String::new(),
         }
     }
 }
 
 impl ScreenSettings {
-    pub fn sanitized(mut self) -> Self {
+    /// One-time update of settings saved by earlier versions: the hover preview opens after 0.5 s
+    /// (the user can change it again afterwards).
+    pub fn migrated(mut self) -> Self {
+        if !self.hover_delay_v2 {
+            self.hover_delay_ms = 500;
+            self.hover_delay_v2 = true;
+        }
+        self
+    }
+
+    pub fn sanitized(self) -> Self {
+        let mut self_ = self.migrated();
+        self_.sanitize_fields();
+        self_
+    }
+
+    fn sanitize_fields(&mut self) {
         let d = Self::default();
         let pick = |v: &mut String, allowed: &[&str], default: &str| {
             if !allowed.contains(&v.as_str()) {
@@ -281,7 +301,6 @@ impl ScreenSettings {
         pick(&mut self.cw_click, &["stream", "details", "detailsForUpcoming"], &d.cw_click);
         self.hover_delay_ms = (self.hover_delay_ms / 500 * 500).clamp(500, 5000);
         self.poster_pattern = self.poster_pattern.trim().chars().take(600).collect();
-        self
     }
 }
 
@@ -846,6 +865,16 @@ impl LegacyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hover_preview_moves_to_half_a_second_once() {
+        let old: ScreenSettings = serde_json::from_str(r#"{"hoverPreview":true,"hoverDelayMs":2000}"#).unwrap();
+        let now = old.sanitized();
+        assert_eq!((now.hover_delay_ms, now.hover_delay_v2), (500, true));
+        let chosen = ScreenSettings { hover_delay_ms: 3000, ..now }.sanitized();
+        assert_eq!(chosen.hover_delay_ms, 3000);
+        assert_eq!(ScreenSettings::default().hover_delay_ms, 500);
+    }
 
     #[test]
     fn sanitize_keeps_original_ranges() {

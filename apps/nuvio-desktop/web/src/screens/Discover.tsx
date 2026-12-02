@@ -176,7 +176,7 @@ export function Discover({ onOpen }: Props) {
                   key={g.id}
                   role="tab"
                   aria-selected={g.id === group}
-                  className={`chip ${g.id === group ? "active" : ""}`}
+                  className={`discover-type ${g.id === group ? "active" : ""}`}
                   data-type={g.id}
                   onClick={() => chooseGroup(g.id)}
                 >

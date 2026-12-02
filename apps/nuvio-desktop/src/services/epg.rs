@@ -1,7 +1,7 @@
 //! Program guide (EPG) of a live channel, kept light on purpose.
 //!
 //! Channel addons have no EPG resource in the Stremio protocol; the ones that publish a schedule put
-//! it in the channel's meta `description`, e.g. (BestCine):
+//! it in the channel's meta `description`, e.g.:
 //!
 //! ```text
 //! 🔴 AGORA (15:16 – 16:09): Caçadora de Relíquias

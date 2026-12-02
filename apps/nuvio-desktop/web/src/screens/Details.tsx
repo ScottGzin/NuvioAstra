@@ -11,7 +11,7 @@ import { fallbackAfter, startDownload, viaTorbox, type ListedStream, type Torbox
 import { showToast } from "../toast";
 import { TorrentStart } from "../components/TorrentStart";
 import { clock, episodeCode, libraryItemFromDetails, playbackItem, remaining, useLibraryVersion } from "../library";
-import { usePlayer } from "../player/PlayerContext";
+import { streamSource, usePlayer } from "../player/PlayerContext";
 import { hasAired } from "../player/episodes";
 import { useScreens } from "../screens";
 import type { Details as DetailsData, HistoryEntry, MetaPreview, MetaRef, MetaVideo, SourceSettings, StreamEntry, TitleProgress, TmdbCompany, TmdbEntityKind } from "../types";
@@ -333,6 +333,7 @@ export function Details({ item, onBack, onOpen, onEntity }: Props) {
         episode: video ? { meta: data.meta, video } : undefined,
         movie: video ? undefined : data.meta,
         torrent: stream.kind === "torrent" && !direct,
+        source: streamSource(stream),
         download: downloadRequest(stream),
       })
       .then((ok) => {

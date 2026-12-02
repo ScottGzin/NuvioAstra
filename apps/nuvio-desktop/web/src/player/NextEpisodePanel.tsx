@@ -12,7 +12,7 @@ import { startDownload, viaTorbox, type TorboxStates } from "../sources";
 import { clock, playbackItem } from "../library";
 import type { MetaDetails, MetaVideo, StreamEntry } from "../types";
 import { episodeTitle } from "./episodes";
-import { usePlayer } from "./PlayerContext";
+import { streamSource, usePlayer } from "./PlayerContext";
 import { t } from "../i18n";
 
 interface Props {
@@ -103,6 +103,7 @@ export function NextEpisodePanel({ context, next, mode = "next", resumeFrom = nu
       episode: next ? { meta, video: next } : undefined,
       movie: next ? undefined : meta,
       torrent: stream.kind === "torrent" && !direct,
+      source: streamSource(stream),
       download: downloadRequest(stream),
     });
     if (ok) return onClose();

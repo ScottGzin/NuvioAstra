@@ -9,12 +9,13 @@ import { AddonPicker } from "../components/AddonPicker";
 import { EpgGuide } from "../components/EpgGuide";
 import { M3uDialog } from "../components/M3uDialog";
 import { MatchesPanel } from "../components/MatchesPanel";
-import { usePlayer } from "../player/PlayerContext";
+import { streamSource, usePlayer } from "../player/PlayerContext";
 import { PlayerControls } from "../player/PlayerControls";
 import { PlayerSurface } from "../player/PlayerSurface";
 import type { Channel, ChannelList, StreamEntry } from "../types";
 import { addonLabel, locale, t } from "../i18n";
 import { message } from "../rustErrors";
+import { PlayerState } from "../player/PlayerState";
 
 const ALL = "__all__";
 const FAVORITES = "__favorites__";
@@ -157,6 +158,7 @@ export function LiveTv() {
         title: channel.name,
         subtitle: channel.addonName,
         live: true,
+        source: streamSource(stream),
         view: "embedded",
         returnTo: "embedded",
       });
@@ -180,6 +182,7 @@ export function LiveTv() {
         title: current.name,
         subtitle: current.addonName,
         live: true,
+        source: streamSource(stream),
         view: "embedded",
         returnTo: "embedded",
       });
@@ -189,6 +192,11 @@ export function LiveTv() {
       if (id === request.current) setResolving(false);
     }
   };
+
+  // Over the video: the channel's error (resolving or playing), trying again, the next server.
+  const failure = current ? channelError ?? player.error : null;
+  const retry = current ? () => void tune(current) : undefined;
+  const otherSource = sources.length > 1 ? () => void pick((source + 1) % sources.length) : undefined;
 
   /** A TV channel named for a game: searched among all channels. */
   const searchChannel = (name: string) => {
@@ -335,11 +343,12 @@ export function LiveTv() {
 
       <aside className="livetv-preview">
         <PlayerSurface active={embedded} playback={player.session} className="preview-hole">
-          {!embedded && (
-            <div className="hole-placeholder">
-              {resolving ? t("Sintonizando…") : current ? "" : t("Escolha um canal para assistir")}
-            </div>
-          )}
+          {!embedded && (current && (resolving || failure) ? (
+            <PlayerState snapshot={null} live compact resolving={resolving} error={failure} source={sources[source] ? streamSource(sources[source]) : null} onRetry={retry} onSources={otherSource} />
+          ) : (
+            <div className="hole-placeholder">{current ? "" : t("Escolha um canal para assistir")}</div>
+          ))}
+          {embedded && <PlayerState snapshot={player.snapshot} live compact resolving={resolving} error={failure} source={sources[source] ? streamSource(sources[source]) : null} onRetry={retry} onSources={otherSource} />}
           {embedded && (
             <PlayerControls
               snapshot={player.snapshot}
@@ -377,8 +386,6 @@ export function LiveTv() {
                   </div>
                 )}
               </div>
-              {resolving && <div className="muted">{t("Resolvendo o stream deste canal…")}</div>}
-              {(channelError || player.error) && <div className="row-error">{channelError ?? t("Falha ao reproduzir: {error}", { error: player.error ?? "" })}</div>}
               <div className="preview-epg" data-testid="preview-epg">
                 <EpgGuide channelKey={current.key} />
               </div>

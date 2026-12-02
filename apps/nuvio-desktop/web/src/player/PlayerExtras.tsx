@@ -280,6 +280,7 @@ export const SHORTCUTS: [string, string][] = [
   ["A", "Próxima faixa de áudio"],
   ["F / clique duplo", "Tela cheia"],
   ["P", "Picture-in-picture"],
+  ["I", "Informações do vídeo"],
   ["N", "Próximo episódio"],
   ["E", "Lista de episódios"],
   ["O", "Trocar fonte"],

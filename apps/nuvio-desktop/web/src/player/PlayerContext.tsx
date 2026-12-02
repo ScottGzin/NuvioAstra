@@ -25,8 +25,20 @@ export interface PlayerSession {
   movie?: MetaDetails;
   /** Played by the P2P engine. */
   torrent?: boolean;
+  /** The source playing (its name and the server it names), shown on errors and in the video info. */
+  source?: StreamSource;
   /** What "Baixar" in the player downloads. */
   download?: DownloadRequest;
+}
+
+export interface StreamSource { name: string | null; server: string | null }
+
+/** Name ("Addon 1080p") and server ("Servidor A") of an addon's stream, for the user. */
+export function streamSource(stream: { name: string | null; description: string | null }): StreamSource {
+  const clean = (s: string) => s.replace(/^[^\p{L}\p{N}]+/u, "").trim();
+  const name = stream.name ? stream.name.split(/\n+/).map((l) => l.trim()).filter(Boolean).join(" ") : null;
+  const line = (stream.description ?? "").split(/\n+/).find((l) => /servidor|server|host/i.test(l));
+  return { name: name || null, server: line ? clean(line) || null : null };
 }
 
 interface PlayerApi {
@@ -35,6 +47,8 @@ interface PlayerApi {
   error: string | null;
   play(start: () => Promise<PlayerInfo>, session: Omit<PlayerSession, "returnTo"> & { returnTo?: PlayerView | null }): Promise<boolean>;
   setView(view: PlayerView): void;
+  /** Opens the last stream again (after an error), in the same view. */
+  retry(): Promise<boolean>;
   close(): Promise<void>;
   windowFullscreen: boolean;
   setWindowFullscreen(on: boolean): Promise<void>;
@@ -54,6 +68,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [windowFullscreen, setFs] = useState(false);
   const sessionId = useRef(0);
+  const last = useRef<{ start: () => Promise<PlayerInfo>; session: Omit<PlayerSession, "returnTo"> & { returnTo?: PlayerView | null } } | null>(null);
 
   useEffect(
     () =>
@@ -75,10 +90,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const play = useCallback<PlayerApi["play"]>(async (start, next) => {
     setError(null);
+    last.current = { start, session: next };
     try {
       const info = await start();
       sessionId.current = info.session;
-      setSnapshot(null);
+      // A state of this very session may already have arrived (a dead link fails at once): kept.
+      setSnapshot((current) => (current && current.session === info.session ? current : null));
       setSession({ returnTo: null, ...next });
       return true;
     } catch (e) {
@@ -105,9 +122,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setSession((s) => (s ? { ...s, view } : s));
   }, []);
 
+  const retry = useCallback(async () => {
+    const again = last.current;
+    if (!again) return false;
+    const keep = session ? { view: session.view, returnTo: session.returnTo } : {};
+    return play(again.start, { ...again.session, ...keep });
+  }, [play, session]);
+
   const value = useMemo(
-    () => ({ session, snapshot, error, play, setView, close, windowFullscreen, setWindowFullscreen }),
-    [session, snapshot, error, play, setView, close, windowFullscreen, setWindowFullscreen],
+    () => ({ session, snapshot, error, play, setView, retry, close, windowFullscreen, setWindowFullscreen }),
+    [session, snapshot, error, play, setView, retry, close, windowFullscreen, setWindowFullscreen],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

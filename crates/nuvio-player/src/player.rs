@@ -419,6 +419,93 @@ pub fn load_options(request: &LoadRequest) -> String {
     options.join(",")
 }
 
+/// What the player calls itself to servers when the addon sends no User-Agent: many hosts refuse
+/// mpv's own `libmpv` (HTTP 403 → "loading failed") while the same link opens in a browser.
+pub const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+/// The User-Agent to set for a request, or `None` to keep what the request already carries.
+/// YouTube's video hosts are left as they are (their links are tied to the extractor's client).
+pub fn user_agent_for(request: &LoadRequest) -> Option<&'static str> {
+    let has_agent = request.headers.iter().any(|(name, value)| name.trim().eq_ignore_ascii_case("user-agent") && !value.trim().is_empty());
+    let youtube = request.url.contains("googlevideo.com") || request.url.contains("youtube.com");
+    (!has_agent && !youtube && (request.url.starts_with("http://") || request.url.starts_with("https://"))).then_some(BROWSER_USER_AGENT)
+}
+
+/// A host name or IP address (`cdn.example.com`, `streams.example:443`, `10.0.0.1`): the server of
+/// an addon's stream, which must not be shown.
+fn is_host(word: &str) -> bool {
+    let host = word.split(':').next().unwrap_or(word);
+    let labels: Vec<&str> = host.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|l| l.is_empty()) {
+        return false;
+    }
+    if labels.len() == 4 && labels.iter().all(|l| l.len() <= 3 && l.chars().all(|c| c.is_ascii_digit())) {
+        return true;
+    }
+    let tld = labels[labels.len() - 1];
+    (2..=24).contains(&tld.len())
+        && tld.chars().all(|c| c.is_ascii_alphabetic())
+        && labels.iter().all(|l| l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+        && labels[..labels.len() - 1].iter().any(|l| l.chars().any(|c| c.is_ascii_alphanumeric()))
+}
+
+/// `word` with a host name in the middle replaced (punctuation around it is kept).
+fn hide_host(word: &str) -> Option<String> {
+    let start = word.find(|c: char| c.is_ascii_alphanumeric())?;
+    let end = word.rfind(|c: char| c.is_ascii_alphanumeric())? + 1;
+    let core = &word[start..end];
+    is_host(core).then(|| format!("{}<servidor>{}", &word[..start], &word[end..]))
+}
+
+/// One mpv/FFmpeg log line made safe to show: addresses and local paths are replaced, so a link
+/// (tokens, debrid keys) or the user's folders never reach the screen.
+pub fn safe_log_line(line: &str) -> String {
+    let words: Vec<String> = line
+        .split_whitespace()
+        .map(|w| {
+            if w.contains("://") || w.starts_with("www.") {
+                "<link>".to_string()
+            } else if w.len() > 2 && w.as_bytes()[1] == b':' && (w.as_bytes()[2] == b'\\' || w.as_bytes()[2] == b'/') {
+                "<arquivo>".to_string()
+            } else if let Some(hidden) = hide_host(w) {
+                hidden
+            } else {
+                w.to_string()
+            }
+        })
+        .collect();
+    let mut text = words.join(" ");
+    if text.chars().count() > 180 {
+        text = text.chars().take(180).collect::<String>() + "…";
+    }
+    text
+}
+
+/// The reason behind mpv's generic "loading failed": the most telling recent log line (HTTP
+/// status, TLS, timeout, connection), else the last one.
+pub fn failure_detail(lines: &[String]) -> Option<String> {
+    const STRONG: &[&str] = &["http error", "server returned", "certificate", "tls", "ssl"];
+    const TELLING: &[&str] = &["http error", "server returned", "forbidden", "not found", "unauthorized", "tls", "ssl", "certificate", "timed out", "timeout", "connection", "refused", "resolve", "invalid data", "end of file", "no such", "too many", "unavailable"];
+    let useful: Vec<&String> = lines
+        .iter()
+        .filter(|l| {
+            let l = l.to_ascii_lowercase();
+            !l.trim().is_empty() && !l.contains("<link>.") && !l.starts_with("[ytdl_hook]") && !l.contains("exiting") && !l.contains("failed to open <link>")
+        })
+        .collect();
+    let has = |l: &str, words: &[&str]| {
+        let l = l.to_ascii_lowercase();
+        words.iter().any(|w| l.contains(w))
+    };
+    useful
+        .iter()
+        .rev()
+        .find(|l| has(l, STRONG))
+        .or_else(|| useful.iter().rev().find(|l| has(l, TELLING)))
+        .or_else(|| useful.last())
+        .map(|l| l.to_string())
+}
+
 pub fn http_header_lines(headers: &[(String, String)]) -> Vec<String> {
     headers
         .iter()
@@ -501,6 +588,9 @@ pub(crate) fn startup_options(video: &VideoConfig, unified_memory_gpu: bool, sha
         set("af", &format!("@gain:lavfi=[volume={:.1}dB]", video.audio_gain_db.clamp(0.0, 10.0)));
     }
     set("demuxer-seekable-cache", "yes");
+    // YouTube goes through the app's own extractor: mpv's youtube-dl hook (not installed) only
+    // delayed failed links and hid their real error behind "youtube-dl failed".
+    set("ytdl", "no");
     set("stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_on_http_error=%23%408,429,500,502,503,504,reconnect_delay_max=15");
     if let Some(dir) = shader_cache {
         set("gpu-shader-cache-dir", dir);
@@ -569,6 +659,9 @@ impl Player {
         if !headers.is_empty() {
             mpv.set_option_string_list("http-header-fields", &headers)?;
         }
+        if let Some(agent) = user_agent_for(request) {
+            mpv.set_option("user-agent", agent)?;
+        }
         mpv.set_option_i64("wid", container as i64)?;
         mpv.initialize()?;
         // Before the file loads there is no video output yet, so this is immediate. An improvement
@@ -602,6 +695,8 @@ impl Player {
         for &(id, name, format) in OBSERVED {
             mpv.observe(id, name, format)?;
         }
+        // Warnings and errors only, to explain a failed load (never shown with addresses).
+        let _ = mpv.request_log_messages("warn");
 
         let snapshot = Arc::new(Mutex::new(PlayerSnapshot { session, sub_visible: true, speed: 1.0, sub_speed: 1.0, motion, enhancement, picture, ..Default::default() }));
         let stop = Arc::new(AtomicBool::new(false));
@@ -646,6 +741,9 @@ impl Player {
     pub fn load(&self, request: &LoadRequest) -> Result<(), PlayerError> {
         let mpv = self.mpv();
         mpv.set_property("pause", if request.paused { "yes" } else { "no" })?;
+        if let Some(agent) = user_agent_for(request) {
+            let _ = mpv.set_property("user-agent", agent);
+        }
         let options = load_options(request);
         if options.is_empty() {
             mpv.command(&["loadfile", &request.url])
@@ -1042,6 +1140,8 @@ fn event_loop(
     let mut dirty = false;
     // mpv sends no change event for `display-sync-active`: read it twice a second.
     let mut sync_read = Instant::now();
+    // The last warning/error lines of the file being opened: the reason of a failed load.
+    let mut recent: std::collections::VecDeque<String> = std::collections::VecDeque::new();
     while !stop.load(Ordering::SeqCst) {
         // SAFETY: this thread is the only one waiting for events on this handle.
         let event = unsafe { &*mpv.wait_event(0.25) };
@@ -1073,7 +1173,21 @@ fn event_loop(
             match event.event_id {
                 EVENT_NONE => {}
                 EVENT_SHUTDOWN => break,
+                EVENT_LOG_MESSAGE if !event.data.is_null() => {
+                    // SAFETY: LOG_MESSAGE carries an mpv_event_log_message with C strings.
+                    let message = unsafe { &*(event.data as *const MpvEventLogMessage) };
+                    let prefix = unsafe { CStr::from_ptr(message.prefix) }.to_string_lossy();
+                    let text = unsafe { CStr::from_ptr(message.text) }.to_string_lossy();
+                    let line = safe_log_line(&format!("[{prefix}] {}", text.trim()));
+                    if recent.back() != Some(&line) {
+                        recent.push_back(line);
+                        if recent.len() > 16 {
+                            recent.pop_front();
+                        }
+                    }
+                }
                 EVENT_START_FILE => {
+                    recent.clear();
                     s.loaded = false;
                     s.ended = false;
                     s.error = None;
@@ -1091,7 +1205,13 @@ fn event_loop(
                     let end = unsafe { &*(event.data as *const MpvEventEndFile) };
                     match end.reason {
                         END_FILE_EOF => s.ended = true,
-                        END_FILE_ERROR => s.error = Some(error_text(end.error)),
+                        END_FILE_ERROR => {
+                            let lines: Vec<String> = recent.iter().cloned().collect();
+                            s.error = Some(match failure_detail(&lines) {
+                                Some(detail) => format!("{} — {detail}", error_text(end.error)),
+                                None => error_text(end.error),
+                            });
+                        }
                         _ => {}
                     }
                     urgent = true;
@@ -1174,6 +1294,37 @@ fn event_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn request(url: &str, headers: Vec<(String, String)>) -> LoadRequest {
+        LoadRequest { url: url.into(), headers, start_seconds: 0.0, paused: false, video: VideoConfig::default(), audio_url: None }
+    }
+
+    #[test]
+    fn failed_load_keeps_the_real_reason_without_links() {
+        let lines = vec![
+            safe_log_line("[ffmpeg] https: HTTP error 403 Forbidden"),
+            safe_log_line("[stream] Failed to open https://cdn.test/v.mkv?token=segredo."),
+            safe_log_line("[cplayer] Exiting... (Errors when loading file)"),
+            safe_log_line("[ytdl_hook] youtube-dl failed: not found or not enough permissions"),
+        ];
+        assert_eq!(failure_detail(&lines).as_deref(), Some("[ffmpeg] https: HTTP error 403 Forbidden"));
+        assert!(!safe_log_line("open https://x.test/a?k=1 now").contains("x.test"));
+        assert_eq!(safe_log_line(r"[file] C:\Users\Nome\v.mkv missing"), "[file] <arquivo> missing");
+        assert_eq!(failure_detail(&[]), None);
+        assert_eq!(
+            safe_log_line("[ffmpeg] tcp: Failed to resolve hostname streams.example: The name does not resolve for the supplied parameters"),
+            "[ffmpeg] tcp: Failed to resolve hostname <servidor>: The name does not resolve for the supplied parameters"
+        );
+        assert_eq!(safe_log_line("Connection to tcp://x refused by 10.0.0.12:8080."), "Connection to <link> refused by <servidor>.");
+        assert_eq!(safe_log_line("[ffmpeg] https: HTTP error 403 Forbidden"), "[ffmpeg] https: HTTP error 403 Forbidden");
+    }
+
+    #[test]
+    fn browser_user_agent_only_when_the_addon_sends_none() {
+        assert_eq!(user_agent_for(&request("https://cdn.test/v.mkv", vec![])), Some(BROWSER_USER_AGENT));
+        assert_eq!(user_agent_for(&request("https://cdn.test/v.mkv", vec![("User-Agent".into(), "VLC/3".into())])), None);
+        assert_eq!(user_agent_for(&request("https://rr1.googlevideo.com/videoplayback", vec![])), None);
+    }
 
     fn value<'a>(opts: &'a [(String, String)], key: &str) -> Vec<&'a str> {
         opts.iter().filter(|(k, _)| k == key).map(|(_, v)| v.as_str()).collect()

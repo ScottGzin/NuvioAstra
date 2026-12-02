@@ -104,6 +104,11 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
   const loading = shown.some((s) => s.loading || !s.started);
   const errors = shown.filter((s) => s.error).map((s) => s.error);
   const sentinel = useWhenVisible<HTMLDivElement>(loadMore, [items.length, tab, loading], "600px");
+  // The tabs are one line: dragged sideways; the chosen one is brought into view.
+  const tabsRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    tabsRef.current?.querySelector<HTMLElement>(".chip.active")?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [tab]);
 
   const backdrop = folder.backdrop ?? collection.backdrop;
 
@@ -139,7 +144,7 @@ export function Folder({ collection, folder, onOpen, onBack }: Props) {
       ) : (
         <>
           {(showAll || sources.length > 1) && (
-            <nav className="folder-tabs" aria-label={t("Catálogos da pasta")}>
+            <nav className="folder-tabs" ref={tabsRef} aria-label={t("Catálogos da pasta")}>
               {showAll && (
                 <button className={`chip ${tab === ALL ? "active" : ""}`} onClick={() => setTab(ALL)}>{t("Todos")}</button>
               )}

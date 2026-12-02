@@ -54,6 +54,7 @@ const Icons = {
   forward: svg(<><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" /><path d="M20 3.5v4h-4" /></>),
   volume: svg(<><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" /><path d="M15.5 9a4 4 0 0 1 0 6" /><path d="M18 6.5a7.5 7.5 0 0 1 0 11" /></>),
   muted: svg(<><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z" /><path d="M16 9.5l5 5" /><path d="M21 9.5l-5 5" /></>),
+  info: svg(<><circle cx="12" cy="12" r="9" /><path d="M12 11v5.5" /><path d="M12 7.6v.01" /></>),
   pip: svg(<><rect x="3" y="5" width="18" height="14" rx="2.5" /><rect x="12" y="11" width="6.5" height="5.5" rx="1.2" /></>),
   fullscreen: svg(<><path d="M4 9V4h5" /><path d="M20 9V4h-5" /><path d="M4 15v5h5" /><path d="M20 15v5h-5" /></>),
   exitFullscreen: svg(<><path d="M9 4v5H4" /><path d="M15 4v5h5" /><path d="M9 20v-5H4" /><path d="M15 20v-5h5" /></>),
@@ -79,6 +80,9 @@ interface Props {
   next?: { label: string; disabled: boolean; open(): void };
   /** Downloads what is playing. */
   onDownload?(): void;
+  /** Video information panel (resolution, fps, codecs…). */
+  onInfo?(): void;
+  infoOpen?: boolean;
   /** Full player: the audio menu (track, delay, amplification, downmix) instead of the track list. */
   audio?: ReactNode;
   /** Another source of what is playing / the series' episodes, without leaving the video. */
@@ -88,7 +92,7 @@ interface Props {
   holdSpeed?: number;
 }
 
-export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscreen, onClose, onPictureInPicture, subtitles, next, onDownload, audio: audioMenu, onSources, onEpisodes, holdSpeed = 0 }: Props) {
+export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscreen, onClose, onPictureInPicture, subtitles, next, onDownload, audio: audioMenu, onSources, onEpisodes, holdSpeed = 0, onInfo, infoOpen = false }: Props) {
   // "Segurar para acelerar" on the +10 s button: a short press seeks, a long one speeds up.
   const hold = useRef<{ timer: number; held: boolean; speed: number } | null>(null);
   const startHold = () => {
@@ -134,13 +138,10 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
 
   useEffect(() => setSeekDraft(null), [s?.session]);
 
-  const status = !s
-    ? t("Abrindo…")
-    : s.error
-      ? t("Erro: {error}", { error: s.error })
-      : s.buffering || !s.loaded
-        ? t("Carregando…")
-        : s.ended
+  // Opening, buffering and errors are shown over the video (PlayerState); only the end stays here.
+  const status = !s || s.error || !s.loaded
+    ? null
+    : s.ended
           ? reachedEnd(s) || live ? t("Fim") : t("A transmissão parou antes do fim. Seu ponto ficou salvo.")
           : null;
 
@@ -308,6 +309,7 @@ export function PlayerControls({ snapshot: s, live, fullscreen, onToggleFullscre
           {!live && s && <ChaptersMenu snapshot={s} />}
           {!live && s && <EnhanceMenu key={`enhance-${s.session}`} snapshot={s} />}
           {onDownload && <button className="pc-icon" aria-label={t("Baixar este vídeo")} title={t("Baixar este vídeo")} data-testid="player-download" onClick={onDownload}>{Icons.download}</button>}
+          {onInfo && <button className={`pc-icon ${infoOpen ? "on" : ""}`} aria-label={t("Informações do vídeo")} aria-pressed={infoOpen} title={`${t("Informações do vídeo")} (I)`} data-testid="player-info" onClick={onInfo}>{Icons.info}</button>}
           {onPictureInPicture && <button className="pc-icon" aria-label={t("Picture-in-picture")} title={`${t("Picture-in-picture")} (P)`} onClick={onPictureInPicture}>{Icons.pip}</button>}
           {onClose && <button className="pc-icon" aria-label={t("Fechar")} onClick={onClose}>{Icons.close}</button>}
           <button className="pc-icon" aria-label={fullscreen ? t("Sair da tela cheia") : t("Tela cheia")} title={`${fullscreen ? t("Sair da tela cheia") : t("Tela cheia")} (F)`} onClick={onToggleFullscreen}>

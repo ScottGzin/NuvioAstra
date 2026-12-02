@@ -181,7 +181,11 @@ impl AppStore {
 
     /// Settings of every profile that has its own (`settings.json`).
     pub fn all_settings(&self) -> Result<BTreeMap<i64, ProfileSettings>, StoreError> {
-        Ok(self.read("settings")?.unwrap_or_default())
+        let mut all: BTreeMap<i64, ProfileSettings> = self.read("settings")?.unwrap_or_default();
+        for settings in all.values_mut() {
+            settings.screens = std::mem::take(&mut settings.screens).migrated();
+        }
+        Ok(all)
     }
 
     /// Settings of one profile; the original's defaults when it never had any.

@@ -115,7 +115,7 @@ export interface ScreenSettings {
   detailsEpisodeStyle: "list" | "grid"; detailsBackground: "normal" | "cinematic" | "none";
   cwVisible: boolean; cwStyle: "card" | "wide" | "poster"; cwEpisodeThumbnails: boolean; cwShowUnaired: boolean;
   cwBlurNextUp: boolean; cwResumePrompt: boolean; cwSort: "default" | "streaming" | "split"; cwClick: "stream" | "details" | "detailsForUpcoming";
-  hoverPreview: boolean; hoverDelayMs: number; posterPattern: string;
+  hoverPreview: boolean; hoverDelayMs: number; hoverDelayV2?: boolean; posterPattern: string;
 }
 /** Player extras (hold to speed up, content warnings, audio, buffer), this computer only. */
 export interface PlaybackExtras {
