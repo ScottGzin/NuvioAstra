@@ -1,8 +1,10 @@
-# Every push to `main` builds Nuvio Astra for Windows x64 and publishes a GitHub Release:
-#   Nuvio-Astra-<v>-x64-setup.exe        installer (also the update package of the in-app updater)
+# Every push to `main` builds Nuvio Astra for Windows x64 and Linux x64 (Flatpak) and publishes
+# one GitHub Release with all files:
+#   Nuvio-Astra-<v>-x64-setup.exe        Windows installer (also the update package of the updater)
 #   Nuvio-Astra-<v>-x64-setup.exe.sig    updater signature (minisign, bound to <v>)
-#   latest.json                          updater manifest (read by installed apps)
-#   SHA256SUMS.txt                       checksums
+#   Nuvio-Astra-<v>-x86_64.flatpak       Linux Flatpak bundle (x86_64)
+#   latest.json                          Windows updater manifest (read by installed apps)
+#   SHA256SUMS.txt                       checksums of all release files
 # Version: one step after the highest of the published v<x>.<y>.<z> tags and the version in
 # apps/nuvio-desktop/tauri.conf.json (raise that one to jump ahead). The last number goes up to 9 and
 # then the middle one advances: 0.2.8 → 0.2.9 → 0.3.0. Optional repository variable
@@ -16,9 +18,9 @@
 # "## 🇺🇸 English" the English part ("## PT" / "## EN" also work). The parts of all the commits are
 # gathered under one Portuguese and one English title; the app shows only the part in the user's
 # language (Portuguese for pt-BR/pt-PT, English for everyone else). Lines outside them go to everyone.
-# Nothing is published unless every step (tests, build, packaging, signing) succeeded: the release is
-# created as a draft with all its files and only then made public.
-name: Release (Windows x64)
+# Nothing is published unless every job (tests, Windows build/sign, Linux Flatpak) succeeded: the
+# release is created as a draft with all its files and only then made public.
+name: Release (Windows x64 + Linux Flatpak)
 
 on:
   push:
@@ -43,27 +45,19 @@ env:
   TAURI_CLI_VERSION: 2.12.6
 
 jobs:
-  release:
+  version:
     runs-on: windows-latest
-    timeout-minutes: 90
-    defaults:
-      run:
-        shell: pwsh
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Check signing secrets
-        env:
-          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          PW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          if (-not $env:KEY) { throw "Secret TAURI_SIGNING_PRIVATE_KEY is missing (Settings > Secrets and variables > Actions)" }
-          if (-not $env:PW) { throw "Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD is missing (Settings > Secrets and variables > Actions)" }
-
       - name: Version
         id: version
+        shell: pwsh
         env:
           OFFSET: ${{ vars.VERSION_PATCH_OFFSET }}
         run: |
@@ -84,9 +78,29 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
           Write-Host "Version $version"
 
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check signing secrets
+        env:
+          KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          PW: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          if (-not $env:KEY) { throw "Secret TAURI_SIGNING_PRIVATE_KEY is missing (Settings > Secrets and variables > Actions)" }
+          if (-not $env:PW) { throw "Secret TAURI_SIGNING_PRIVATE_KEY_PASSWORD is missing (Settings > Secrets and variables > Actions)" }
+
       - name: Apply version
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           $p = "apps/nuvio-desktop/tauri.conf.json"
           $c = Get-Content $p -Raw
@@ -177,7 +191,7 @@ jobs:
 
       - name: Sign the update package
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
@@ -186,9 +200,9 @@ jobs:
           npx --yes "@tauri-apps/cli@$env:TAURI_CLI_VERSION" signer sign --app-version $env:VERSION $setup
           if ($LASTEXITCODE -or -not (Test-Path "$setup.sig")) { throw "signing failed" }
 
-      - name: Release files, notes, latest.json, checksums
+      - name: Release files, notes and latest.json
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           $v = $env:VERSION
           $out = New-Item -ItemType Directory -Force release
@@ -233,7 +247,7 @@ jobs:
           if (-not $lines) { $lines = @("## 🇧🇷 Português", "- Melhorias e correções.", "## 🇺🇸 English", "- Improvements and fixes.") }
           $notes = ($lines -join "`n")
           # The release is already titled "Nuvio Astra <version>": the body starts with the notes.
-          $body = "$notes`n`n---`nWindows 10/11 x64. Quem já tem o Nuvio Astra recebe esta versão pelo próprio aplicativo; perfis, addons, configurações e a sessão da conta são mantidos.`nIf you already have Nuvio Astra, this version arrives through the app itself; profiles, addons, settings and the account session are kept.`n"
+          $body = "$notes`n`n---`nWindows 10/11 x64 e Linux x64 (Flatpak). Quem já tem o Nuvio Astra recebe esta versão pelo próprio aplicativo; perfis, addons, configurações e a sessão da conta são mantidos.`nWindows 10/11 x64 and Linux x64 (Flatpak). If you already have Nuvio Astra, this version arrives through the app itself; profiles, addons, settings and the account session are kept.`n"
           [IO.File]::WriteAllText("$PWD/release-notes.md", $body)
 
           $manifest = [ordered]@{
@@ -248,19 +262,144 @@ jobs:
             }
           }
           [IO.File]::WriteAllText("$out/latest.json", ($manifest | ConvertTo-Json -Depth 5))
-
-          $sums = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object { "{0}  {1}" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name }
-          [IO.File]::WriteAllText("$out/SHA256SUMS.txt", ($sums -join "`n") + "`n")
           Get-ChildItem $out | Format-Table Name, Length
+
+      - name: Upload Windows release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: release/
+          if-no-files-found: error
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+          version = os.environ["VERSION"]
+          conf = pathlib.Path("apps/nuvio-desktop/tauri.conf.json")
+          text = conf.read_text(encoding="utf-8")
+          text, count = re.subn(r'("version":\s*)"[^"]+"', rf'\1"{version}"', text, count=1)
+          if count != 1:
+              raise SystemExit("version field not found in tauri.conf.json")
+          conf.write_text(text, encoding="utf-8")
+          cargo = pathlib.Path("Cargo.toml")
+          text = cargo.read_text(encoding="utf-8")
+          text, count = re.subn(r'(?m)^version = "[^"]+"', f'version = "{version}"', text, count=1)
+          if count != 1:
+              raise SystemExit("version field not found in Cargo.toml")
+          cargo.write_text(text, encoding="utf-8")
+          print("version", version)
+          PY
+          grep -n '"version"' apps/nuvio-desktop/tauri.conf.json | head -1
+          grep -n '^version =' Cargo.toml | head -1
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/nuvio-desktop/web/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Linux build dependencies and Flatpak runtime
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential curl file libssl-dev libgtk-3-dev libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev librsvg2-dev libmpv-dev flatpak flatpak-builder python3
+          # Ubuntu 24.04 restricts unprivileged user namespaces by AppArmor; Flatpak/bubblewrap needs it.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install -y --noninteractive flathub org.gnome.Platform//50 org.gnome.Sdk//50
+          flatpak --version
+          flatpak-builder --version
+
+      - name: Frontend
+        working-directory: apps/nuvio-desktop/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Linux release
+        env:
+          NUVIO_UPDATE_REPOSITORY: ${{ github.repository }}
+          NUVIO_SUPABASE_URL: ${{ secrets.NUVIO_SUPABASE_URL }}
+          NUVIO_SUPABASE_ANON_KEY: ${{ secrets.NUVIO_SUPABASE_ANON_KEY }}
+          NUVIO_SUPABASE_FALLBACK_URL: ${{ vars.NUVIO_SUPABASE_FALLBACK_URL }}
+          NUVIO_SIMKL_CLIENT_ID: ${{ secrets.NUVIO_SIMKL_CLIENT_ID }}
+        run: cargo build --release -p nuvio-desktop
+
+      - name: Build Linux Flatpak
+        env:
+          FLATPAK_RUNTIME_VERSION: "50"
+        run: |
+          bash packaging/linux/flatpak/build-flatpak.sh \
+            "dist/linux/Nuvio-Astra-${{ needs.version.outputs.version }}-x86_64.flatpak"
+
+      - name: Upload Linux Flatpak
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-flatpak
+          path: dist/linux/Nuvio-Astra-${{ needs.version.outputs.version }}-x86_64.flatpak
+          if-no-files-found: error
+
+  publish:
+    needs: [version, windows, linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Download Windows release files
+        uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: release
+
+      - name: Download Linux Flatpak
+        uses: actions/download-artifact@v4
+        with:
+          name: linux-flatpak
+          path: release
+
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: .
+
+      - name: Checksums (all release files)
+        run: |
+          cd release
+          rm -f SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | sort | while IFS= read -r f; do
+            sha256sum "$f"
+          done > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          $tag = "v$env:VERSION"
+          tag="v$VERSION"
           # Draft first with every file; it becomes public (and "latest") only when all uploads worked.
-          gh release create $tag (Get-ChildItem release -File).FullName --draft --target $env:GITHUB_SHA --title "Nuvio Astra $env:VERSION" --notes-file release-notes.md
-          if ($LASTEXITCODE) { throw "release creation failed" }
-          gh release edit $tag --draft=false --latest
-          if ($LASTEXITCODE) { throw "release publication failed" }
+          gh release create "$tag" release/* --draft --target "$GITHUB_SHA" --title "Nuvio Astra $VERSION" --notes-file release-notes.md
+          gh release edit "$tag" --draft=false --latest
