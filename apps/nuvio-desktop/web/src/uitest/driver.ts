@@ -5,6 +5,7 @@
 
 import { api, notifyRemoteChange } from "../api";
 import { invoke } from "../tauri";
+import { screensChanged, screensNow } from "../screens";
 
 interface Check { name: string; passed: boolean; detail: string }
 interface RegionStats { whiteFraction: number; blackFraction: number; lumaStddev: number; motion: number }
@@ -1208,13 +1209,21 @@ async function readmeShots(): Promise<Record<string, unknown>> {
     await goTab("home");
     await waitFor(() => $$(".home .row-section .card[data-id]").length > 8, 40000);
     window.scrollTo(0, 0);
-    // Featured: a movie or series with its logo (not a live TV channel from an addon).
-    await waitFor(() => $$(".home .hero-slide").length > 1, 15000);
-    const slides = $$<HTMLElement>(".home .hero-slide");
-    const pick = slides.findIndex((s) => (s.dataset.type === "movie" || s.dataset.type === "series") && !!s.querySelector(".hero-logo"));
-    const dot = $$<HTMLButtonElement>(".home .hero-dot")[pick];
-    if (dot) click(dot);
-    check("readme: destaque é filme/série", pick >= 0, `slide ${pick} de ${slides.length}: ${slides[pick]?.dataset.type}`);
+    // Featured: a movie or series with its logo (not a live TV channel from an addon). Arrows and
+    // dots are gone: drag the hero info to the next slide until one fits.
+    await waitFor(() => $(".home .hero-info"), 15000);
+    let pick = false;
+    for (let i = 0; i < 8 && !pick; i++) {
+      const key = $<HTMLElement>(".home-backdrop")?.dataset.atmoKey ?? "";
+      if ((key.startsWith("movie/") || key.startsWith("series/")) && !!$(".home .hero-info .hero-logo")) { pick = true; break; }
+      const info = $<HTMLElement>(".home .hero-info");
+      if (!info) break;
+      info.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 9, clientX: 520, clientY: 220, pointerType: "mouse" }));
+      info.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 9, clientX: 400, clientY: 220, pointerType: "mouse" }));
+      info.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 9, clientX: 400, clientY: 220, pointerType: "mouse" }));
+      await sleep(500);
+    }
+    check("readme: destaque é filme/série", pick, pick ? "destaque de filme/série com logo" : "nenhum destaque de filme/série com logo");
     await shot("home");
     // Details (no sources opened)
     const cards = await homeCards("movie");
@@ -1250,7 +1259,7 @@ async function readmeShots(): Promise<Record<string, unknown>> {
 }
 
 // ---------------- Hero carousel + collections (phase `collections`) ----------------
-// Hero: several titles, arrows change it, and it changes by itself after 8 s. Collections: a test
+// Hero: several titles, arrows change it, and it changes by itself after 4 s. Collections: a test
 // collection (in the test data copy) made of the first Home catalogs, with an animated GIF cover,
 // a still cover, an emoji and a wide card; its folder opens with tabs and a grid, a title opens
 // from it and "back" returns to the folder, then to Home.
@@ -1270,24 +1279,16 @@ async function collectionsPhase(): Promise<Record<string, unknown>> {
     const pages = await Promise.all(src.map((key) => api.catalogPage(key, null).then((p) => p.items, () => [])));
     heroInfo = `enabled=${v.heroEnabled} placeholder=${!!$(".hero-placeholder")} sources=${src.length} items=${pages.flat().length} withArt=${pages.flat().filter((i) => i.landscapePoster || i.banner).length}`;
   }
-  check("hero: carousel", !!hero, hero ? `${$$(".hero-dot").length} destaques` : `not shown (${heroInfo})`);
+  check("hero: carousel", !!hero, hero ? "camada fixa do destaque presente" : `not shown (${heroInfo})`);
   let heroAuto = false;
   const coverRects: Record<string, number[]> = {};
-  if (hero && $$(".hero-dot").length > 1) {
-    window.scrollTo(0, 0);
-    const start = hero.dataset.index;
-    click($<HTMLButtonElement>(".hero-arrow.next")!);
-    await sleep(400);
-    const afterNext = hero.dataset.index;
-    check("hero: next arrow", afterNext !== start, `${start} → ${afterNext}`);
-    click($<HTMLButtonElement>(".hero-arrow.prev")!);
-    await sleep(400);
-    check("hero: previous arrow", hero.dataset.index === start, `${afterNext} → ${hero.dataset.index}`);
+  if (hero) {
+    $<HTMLElement>(".home-window")?.scrollTo(0, 0);
     await sleep(1500);
     await capture("collections-hero");
     const before = hero.dataset.index;
-    heroAuto = !!(await waitFor(() => hero.dataset.index !== before, 9500));
-    check("hero: changes by itself (8 s)", heroAuto, `${before} → ${hero.dataset.index}`);
+    heroAuto = !!(await waitFor(() => hero.dataset.index !== before, 6500));
+    check("hero: changes by itself (4 s)", heroAuto, `${before} → ${hero.dataset.index}`);
   }
 
   const view = await api.homeRows();
@@ -1600,6 +1601,677 @@ async function trailerPhase(): Promise<Record<string, unknown>> {
   return { trailers: { movie, series } };
 }
 
+// ---------------- Home cinema (phase `home-cinema`) ----------------
+// Sidebar escondida/espia na Início, fundo em tela cheia, rolagem por páginas e a trava de 0,5 s
+// (título, Continuar assistindo e pasta de coleção com a imagem estática). Roda na cópia dos dados.
+async function homeCinemaPhase(): Promise<Record<string, unknown>> {
+  // Destaque ligado com os primeiros catálogos (só na cópia) para os controles manuais existirem.
+  const baseView = await api.homeRows();
+  const catRows = baseView.rows.filter((r) => !r.collection);
+  if (catRows.length) {
+    const cur = await api.settingsGet();
+    await api.settingsSet({ ...cur.settings, home: { ...cur.settings.home, heroEnabled: true, heroCatalogs: catRows.slice(0, 2).map((r) => r.key) } });
+  }
+  await goTab("home");
+  await sleep(500);
+  const scroller = await waitFor(() => $<HTMLElement>(".home-window"), 15000);
+  const homeEl = $<HTMLElement>(".home");
+  // Waits for the pager's step animation to finish (exported on the scroller) plus its cooldown,
+  // so the test does not depend on frame timing when the window is occluded.
+  const settle = async (ms = 4000) => {
+    const end = performance.now() + ms;
+    while (scroller?.dataset.homeAnimating === "1" && performance.now() < end) await sleep(50);
+    await sleep(240);
+  };
+  const rowsReady = await waitFor(() => {
+    const list = $$<HTMLElement>(".home-rows > section.row-section");
+    if (list.length < 2) return null;
+    const loaded = list.slice(0, 2).every((s) => s.querySelector(".card[data-id], .cw-card, .folder-card"));
+    return loaded ? list : null;
+  }, 40000);
+  const rowCount = (rowsReady ?? []).length;
+  await sleep(400);
+
+  // 1) Barra lateral escondida na Início; encostar na borda esquerda revela; sair esconde.
+  const sidebar = $<HTMLElement>(".sidebar")!;
+  const sbRight = () => Math.round(sidebar.getBoundingClientRect().right);
+  check("cinema: sidebar escondida na Início", !!$(".shell.on-home") && sbRight() <= 1, `right=${sbRight()}`);
+  window.dispatchEvent(new MouseEvent("mousemove", { clientX: 2, clientY: 300, bubbles: true }));
+  const peek = await waitFor(() => $(".shell.sidebar-peek"), 2000);
+  await sleep(350);
+  const sbRect = sidebar.getBoundingClientRect();
+  check("cinema: borda esquerda revela a sidebar", !!peek && sbRect.left >= -1 && Math.round(sbRect.width) >= 195, `left=${Math.round(sbRect.left)} width=${Math.round(sbRect.width)}`);
+  // Movimento rápido da borda para longe (sem passar pela sidebar aberta) não pode deixá-la presa aberta.
+  window.dispatchEvent(new MouseEvent("mousemove", { clientX: 420, clientY: 300, bubbles: true }));
+  const hiddenAgain = await waitFor(() => !$(".shell.sidebar-peek"), 2000);
+  await sleep(350);
+  check("cinema: sair da borda (mesmo rápido) esconde a sidebar", !!hiddenAgain && sbRight() <= 1, `right=${sbRight()}`);
+  const navBtn = $<HTMLButtonElement>(".sidebar .nav-item");
+  navBtn?.focus({ focusVisible: true });
+  await sleep(350);
+  const focusedRect = sidebar.getBoundingClientRect();
+  check("cinema: foco de teclado revela a sidebar", !!navBtn && focusedRect.left >= -1 && Math.round(focusedRect.width) >= 195, `left=${Math.round(focusedRect.left)} width=${Math.round(focusedRect.width)}`);
+  navBtn?.blur();
+  await sleep(350);
+  check("cinema: sem foco a sidebar some de novo", sbRight() <= 1, `right=${sbRight()}`);
+  await capture("cinema-home");
+
+  // 2) Paginação: uma roda = uma fileira no topo da janela (54%); para no fim; volta até 0.
+  if (scroller && homeEl && rowCount >= 2) {
+    const live = () => $$<HTMLElement>(".home-rows > section.row-section");
+    const relTop = (el: HTMLElement) => Math.round(el.getBoundingClientRect().top - scroller.getBoundingClientRect().top);
+    const wheel = async (dy: number) => {
+      const before = scroller.scrollTop;
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: dy, bubbles: true, cancelable: true }));
+      await settle();
+      return scroller.scrollTop !== before;
+    };
+    const anchor = Math.round(homeEl.clientHeight * 0.52);
+    const winTop = Math.round(scroller.getBoundingClientRect().top - homeEl.getBoundingClientRect().top);
+    const inset = 44; // --home-inset: where the active row aligns (bottom of the top fade)
+    const gap = 28; // --home-gap: between rows; the previous row ends at (inset - gap)
+    check("cinema: janela de fileiras começa a ~52% da altura", Math.abs(winTop - anchor) <= 2, `topo=${winTop} âncora=${anchor}`);
+    check("cinema: página 0 é só o destaque (fileiras escondidas abaixo da janela)", relTop(live()[0]) >= scroller.clientHeight - 2 && !!$(".home .hero-info"), `1ª fileira top=${relTop(live()[0])} janela=${scroller.clientHeight}`);
+    // Página 0: bloco de destaque no meio à esquerda da tela.
+    const hr0 = homeEl.getBoundingClientRect();
+    const info0 = $(".hero-info");
+    if (info0) {
+      const r0 = info0.getBoundingClientRect();
+      check("cinema: título no meio à esquerda na página do destaque", Math.abs((r0.top + r0.bottom) / 2 - (hr0.top + hr0.bottom) / 2) <= 14 && r0.left < hr0.left + hr0.width / 2, `centro y=${Math.round((r0.top + r0.bottom) / 2)} tela=${Math.round((hr0.top + hr0.bottom) / 2)}`);
+    } else check("cinema: bloco do destaque na página 0", false, "sem .hero-info");
+    // Destaque passa sozinho (4 s) com a dissolução do arrasto, sem setas nem bolinhas.
+    const heroRoot = $<HTMLElement>(".home .hero-carousel");
+    const idxBefore = heroRoot?.dataset.index;
+    const autoStart = performance.now();
+    let autoDrewDissolve = false;
+    let autoBlink = "";
+    let autoSawSwitch = false;
+    let autoRatingsAtSwitch: boolean | null = null;
+    let autoMonitor = true;
+    const monitorAuto = () => {
+      if (!autoMonitor) return;
+      if ($(".home.dragging.drag-next, .home.dragging.drag-prev")) autoDrewDissolve = true;
+      const nowIdx = heroRoot?.dataset.index ?? "";
+      if (nowIdx !== idxBefore) {
+        autoSawSwitch = true;
+        const heroKey = heroRoot?.dataset.heroKey ?? "";
+        const infoKey = $<HTMLElement>(".home .hero-info:not(.ghost)")?.dataset.atmoKey ?? "";
+        const backKey = $<HTMLElement>(".home-backdrop")?.dataset.atmoKey ?? "";
+        const ratingsReady = $<HTMLElement>(".home .hero-info:not(.ghost) .hero-ratings")?.dataset.ready === "true";
+        if (autoRatingsAtSwitch === null) autoRatingsAtSwitch = ratingsReady;
+        if (!autoBlink && (infoKey !== heroKey || backKey !== heroKey)) autoBlink = `índice ${nowIdx}: info=${infoKey} fundo=${backKey} esperado=${heroKey}`;
+        if (!autoBlink && !ratingsReady) autoBlink = `índice ${nowIdx}: avaliações apareceram depois da troca`;
+      } else if (autoSawSwitch && !autoBlink) {
+        autoBlink = `voltou ao índice ${nowIdx}`;
+      }
+      requestAnimationFrame(monitorAuto);
+    };
+    requestAnimationFrame(monitorAuto);
+    const autoAdvanced = await waitFor(() => heroRoot?.dataset.index !== idxBefore, 6500);
+    await sleep(320);
+    autoMonitor = false;
+    const autoElapsed = Math.round(performance.now() - autoStart);
+    check("cinema: destaque passa sozinho (4 s) com a dissolução do arrasto, sem piscar e já com as avaliações", !!autoAdvanced && autoElapsed < 6000 && autoDrewDissolve && !autoBlink && autoRatingsAtSwitch === true && !$(".home .hero-dot") && !$(".home .hero-arrow") && !$(".home .hero-down"), `índice ${idxBefore} → ${heroRoot?.dataset.index} em ${autoElapsed} ms; dissolve=${autoDrewDissolve}; notasProntas=${autoRatingsAtSwitch}${autoBlink ? `; PISCOU: ${autoBlink}` : ""}`);
+    // Arrastar para o lado troca o slide (sem abrir os detalhes); a prévia do próximo já vem com as notas.
+    const heroBefore = heroRoot?.dataset.index;
+    const heroLayer = $<HTMLElement>(".home .hero-layer");
+    if (heroLayer) {
+      const mainKey = () => $<HTMLElement>(".home .hero-info:not(.ghost)")?.dataset.atmoKey ?? "";
+      const oldKey = mainKey();
+      heroLayer.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 21, clientX: 600, clientY: 400, pointerType: "mouse" }));
+      const ghostReady = () => $<HTMLElement>(".home .hero-info.ghost.next .hero-ratings")?.dataset.ready === "true";
+      heroLayer.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 21, clientX: 480, clientY: 400, pointerType: "mouse" }));
+      await sleep(60);
+      const draggingClass = !!$(".home.dragging");
+      const ghostRatingsReady = ghostReady();
+      heroLayer.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 21, clientX: 480, clientY: 400, pointerType: "mouse" }));
+      // Já no primeiro quadro depois de soltar: título e fundo são o slide novo (sem piscar o anterior) e as classes de arrasto saíram.
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      const immediateKey = mainKey();
+      const backdropKey = $<HTMLElement>(".home-backdrop")?.dataset.atmoKey ?? "";
+      heroLayer.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      await sleep(400);
+      const mainRatingsReady = $<HTMLElement>(".home .hero-info:not(.ghost) .hero-ratings")?.dataset.ready === "true";
+      check("cinema: arrastar o destaque troca o slide na hora, com as notas já na prévia, sem abrir os detalhes", draggingClass && ghostRatingsReady && heroRoot?.dataset.index !== heroBefore && !!immediateKey && immediateKey !== oldKey && immediateKey === backdropKey && mainRatingsReady && !$(".details") && !$(".home.dragging"), `índice ${heroBefore} → ${heroRoot?.dataset.index}, título ${oldKey} → ${immediateKey} (fundo ${backdropKey}); notasPrévia=${ghostRatingsReady} notasNovo=${mainRatingsReady}`);
+    }
+    // Bloco de notas do destaque: pílulas e notas numa linha só, com os logos reais.
+    const hrBox = $(".hero-info .hero-ratings");
+    if (hrBox) await waitFor(() => hrBox.querySelector(".hero-badge, .hero-rate"), 5000);
+    const kids = hrBox ? $$<HTMLElement>(".hero-ratings > *", hrBox).filter((el) => el.offsetWidth > 0) : [];
+    const centers = kids.map((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; });
+    const sameLine = centers.length > 0 && Math.max(...centers) - Math.min(...centers) <= 8;
+    const logos = hrBox ? $$(".hero-rate-logo", hrBox).length : 0;
+    const rates = hrBox ? $$(".hero-rate", hrBox).length : 0;
+    check("cinema: bloco de notas do destaque presente, numa linha só e com logos", !!hrBox && (hrBox as HTMLElement).dataset.ready === "true" && sameLine && logos === rates, hrBox ? `selos=${$$(".hero-badge", hrBox).length} notas=${rates} logos=${logos} mesmaLinha=${sameLine} prontas=${(hrBox as HTMLElement).dataset.ready}` : "sem .hero-ratings");
+    // Roda sobre um cartão dentro da fileira (alvo real, borbulha até a Início): 1ª rolagem revela o Continuar assistindo.
+    const tgtCard = live()[0].querySelector<HTMLElement>(".card[data-id], .cw-card, .folder-card") ?? scroller;
+    tgtCard.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+    await sleep(90);
+    ($(".hero-info") ?? $(".home-hero") ?? scroller).dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+    await settle();
+    check("cinema: 1ª rolagem revela a 1ª fileira no topo da janela (roda repetida não pula)", Math.abs(relTop(live()[0]) - inset) <= 3, `top=${relTop(live()[0])} esperado=${inset}`);
+    // Roda sobre o destaque (fora da janela de fileiras) também pagina.
+    const heroTarget = $(".hero-info") ?? $(".home-hero") ?? scroller;
+    heroTarget.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+    await settle();
+    check("cinema: roda sobre o destaque (parte de cima) pagina a Início", Math.abs(relTop(live()[1]) - inset) <= 3, `top=${relTop(live()[1])}`);
+    // A fileira anterior termina antes da zona de esmaecimento (nenhum resto visível em repouso).
+    const prevBottom = Math.round(live()[0].getBoundingClientRect().bottom - scroller.getBoundingClientRect().top);
+    check("cinema: fileira anterior fica fora da zona do esmaecimento em repouso", prevBottom <= inset - gap + 1, `fim da anterior=${prevBottom} início do esmaecimento=${inset - gap}`);
+    // Com as fileiras à vista, o bloco sobe para o meio entre o topo e o início da janela de fileiras.
+    const infoUp = $(".hero-info");
+    if (infoUp) {
+      const ru = infoUp.getBoundingClientRect();
+      const centre = (ru.top + ru.bottom) / 2 - hr0.top;
+      check("cinema: título sobe para o meio entre o topo e as fileiras", Math.abs(centre - anchor / 2) <= 14, `centro=${Math.round(centre)} esperado=${Math.round(anchor / 2)}`);
+    }
+    await capture("cinema-page");
+    let guard = 0;
+    while (guard++ < rowCount + 3) {
+      const moved = await wheel(120);
+      if (!moved) break;
+      await sleep(150);
+    }
+    // Se o último passo já não moveu (ou uma fileira acima cresceu ao carregar), garante a última alinhada.
+    await sleep(600);
+    for (let tries = 0; tries < 4 && Math.abs(relTop(live().at(-1)!) - inset) > 4; tries++) await wheel(120);
+    await sleep(300);
+    if (Math.abs(relTop(live().at(-1)!) - inset) > 4) await wheel(120);
+    const lastEl = live().at(-1)!;
+    check("cinema: para na última fileira", Math.abs(relTop(lastEl) - inset) <= 4, `top=${relTop(lastEl)} esperado=${inset} fileiras=${live().length}`);
+    const atEnd = scroller.scrollTop;
+    await wheel(120);
+    check("cinema: não passa da última fileira", Math.abs(scroller.scrollTop - atEnd) <= 1, `${Math.round(atEnd)} → ${Math.round(scroller.scrollTop)}`);
+    await wheel(-120);
+    const up = live().at(-2);
+    check("cinema: sobe uma fileira por vez", !!up && Math.abs(relTop(up) - inset) <= 4, up ? `top=${relTop(up)}` : "sem fileira anterior");
+    guard = 0;
+    while (scroller.scrollTop > 1 && guard++ < rowCount + 3) await wheel(-120);
+    check("cinema: volta ao topo (0) e as fileiras somem de novo", scroller.scrollTop <= 1 && relTop(live()[0]) >= scroller.clientHeight - 2, `scrollTop=${Math.round(scroller.scrollTop)} 1ª fileira top=${relTop(live()[0])}`);
+    // Na página do destaque, clicar em qualquer lugar (aqui, na área vazia de baixo) abre o título.
+    scroller.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    const openedHero = await waitFor(() => $(".details"), 10000);
+    check("cinema: na página do destaque, clicar em qualquer lugar abre o título", !!openedHero, openedHero ? `abriu ${openedHero.getAttribute("data-id")}` : "não abriu os detalhes");
+    if (openedHero) {
+      await back();
+      await waitFor(() => $(".shell.on-home"), 4000);
+      await sleep(400);
+    }
+    // Roda sobre algo com rolagem vertical própria (um menu) não é interceptada.
+    const fake = document.createElement("div");
+    fake.style.cssText = "position:absolute;top:0;left:0;width:12px;height:12px;overflow-y:auto;z-index:5";
+    const inner = document.createElement("div");
+    inner.style.height = "120px";
+    fake.appendChild(inner);
+    scroller.appendChild(fake);
+    const ev = new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+    inner.dispatchEvent(ev);
+    await sleep(120);
+    check("cinema: roda sobre algo com rolagem própria não pagina", !ev.defaultPrevented && scroller.scrollTop <= 1, `prevenido=${ev.defaultPrevented} scroll=${Math.round(scroller.scrollTop)}`);
+    fake.remove();
+  } else check("cinema: fileiras na Início", false, `rows=${rowCount}`);
+
+  // 2b) Sem destaque (Configurações → Início), ainda sem trava: não sobra .hero e a janela continua.
+  const beforeHero = (await api.settingsGet()).settings;
+  await api.settingsSet({ ...beforeHero, home: { ...beforeHero.home, heroEnabled: false } });
+  await sleep(900);
+  await waitFor(() => $$(".home-rows > section.row-section").length >= 2, 15000);
+  check("cinema: sem destaque não sobra .hero e a janela de fileiras continua", !$(".home .hero-carousel") && !$(".home-hero") && !!$(".home-window"), `.hero=${$$(".home .hero").length} janela=${!!$(".home-window")}`);
+  await api.settingsSet({ ...beforeHero, home: { ...beforeHero.home, heroEnabled: true } });
+  await sleep(900);
+  await waitFor(() => $$(".home-rows > section.row-section").length >= 2, 15000);
+
+  // 3) Trava de 1 s: título, Continuar assistindo, pasta (imagem estática); persiste ao sair do cartão.
+  // A página 0 (só destaque) não carrega as fileiras: duas rolagens revelam o Continuar assistindo e a
+  // 1ª fileira de catálogo (o carregamento preguiçoso começa quando ela entra na janela).
+  scroller?.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+  await settle();
+  scroller?.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+  await settle();
+  const backdrop = () => $<HTMLElement>(".home-backdrop")!;
+  const hover = (el: Element) => {
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    el.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, relatedTarget: document.body, clientX: x, clientY: y }));
+    el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body, clientX: x, clientY: y }));
+    window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y }));
+  };
+  const unhover = (el: Element) => {
+    el.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body }));
+    el.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+    window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 8, clientY: 8 }));
+  };
+  const card = await waitFor(() => {
+    const c = $<HTMLElement>(".home-rows .card[data-id]");
+    if (c) { c.scrollIntoView({ block: "center" }); return c; }
+    return null;
+  }, 30000);
+  if (card && scroller) {
+    const win = scroller;
+    // Moving the pointer from the card to its preview (the browser fires pointerout with
+    // relatedTarget inside the preview).
+    const pointerToPreview = (source: HTMLElement, pv: Element) => {
+      const r = pv.getBoundingClientRect();
+      const wr = win.getBoundingClientRect();
+      const cx = Math.round(r.left + Math.min(60, r.width / 2));
+      const cy = Math.round(Math.min(r.bottom - 10, Math.max(r.top + 40, wr.top + 40)));
+      source.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: pv }));
+      (pv.querySelector(".hover-preview-art") ?? pv).dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: cx, clientY: cy }));
+      return { cx, cy, pv };
+    };
+    await sleep(250);
+    const expectKey = `${card.dataset.contentType}/${card.dataset.id}`;
+    hover(card);
+    // Aos ~0,6 s a trava (0,5 s) e a prévia (0,5 s) já dispararam; o ponteiro passa para a prévia.
+    await sleep(600);
+    const pv = $(".hover-preview");
+    let pvPoint: { cx: number; cy: number; pv: Element } | null = null;
+    if (pv) pvPoint = pointerToPreview(card, pv);
+    await sleep(80);
+    const title = card.querySelector(".card-title")?.textContent?.trim() ?? "";
+    check("cinema: hover 0,5 s trava o título no fundo", backdrop()?.dataset.atmoKey === expectKey, `key=${backdrop()?.dataset.atmoKey ?? ""} esperado=${expectKey}`);
+    const info = $(".hero-info");
+    const shownName = info?.querySelector("h1")?.textContent?.trim() || info?.querySelector<HTMLImageElement>(".hero-logo")?.alt || "";
+    check("cinema: bloco do destaque mostra o título travado", title.length > 0 && shownName === title, `título=${title} bloco=${shownName}`);
+    if (pv && pvPoint) {
+      check("cinema: prévia (0,5 s) e troca de fundo (0,5 s) juntas e a trava permanece", backdrop()?.dataset.atmoKey === expectKey && !!$(".hover-preview"), "prévia e trava no mesmo tempo");
+      // Arrastar com o mouse em cima da prévia aberta rola a fileira do cartão; a prévia acompanha
+      // o cartão na horizontal e não sobe nem desce.
+      const rowTrack = card.closest<HTMLElement>(".row-track");
+      const pvNode = $<HTMLElement>(".hover-preview:not(.closing)");
+      if (rowTrack && pvNode && rowTrack.scrollWidth > rowTrack.clientWidth + 80) {
+        rowTrack.scrollLeft = 0;
+        await sleep(60);
+        const pr = pvNode.getBoundingClientRect();
+        const sx = Math.round(pr.left + pr.width / 2), sy = Math.round(pr.top + Math.min(80, pr.height / 2));
+        const beforeScroll = rowTrack.scrollLeft, beforeLeft = pr.left, beforeTop = pr.top;
+        pvNode.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 31, clientX: sx, clientY: sy, pointerType: "mouse" }));
+        pvNode.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 31, clientX: sx - 120, clientY: sy, pointerType: "mouse" }));
+        await sleep(90);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+        const movedScroll = rowTrack.scrollLeft - beforeScroll;
+        const after = pvNode.getBoundingClientRect();
+        const stillOpen = !!$(".hover-preview") && !$(".hover-preview.closing");
+        const sameRowShift = Math.abs((after.left - beforeLeft) + movedScroll) <= 3;
+        const topKept = Math.abs(after.top - beforeTop) <= 1.5;
+        pvNode.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 31, clientX: sx - 120, clientY: sy, pointerType: "mouse" }));
+        await sleep(90);
+        check("cinema: arrastar pela prévia rola a fileira e a prévia acompanha o cartão", movedScroll >= 20 && stillOpen && sameRowShift && topKept && !document.body.classList.contains("drag-scrolling"), `scroll=${Math.round(movedScroll)} préviaΔx=${Math.round(after.left - beforeLeft)} Δy=${Math.round(after.top - beforeTop)} aberta=${stillOpen}`);
+        rowTrack.scrollLeft = 0;
+        await sleep(80);
+      } else {
+        check("cinema: arrastar pela prévia rola a fileira e a prévia acompanha o cartão", true, `pulado: fileira sem sobra horizontal (${rowTrack ? Math.round(rowTrack.scrollWidth - rowTrack.clientWidth) : "sem fileira"} px)`);
+      }
+      // Roda do mouse sobre a prévia aberta pagina a Início (uma fileira, alinhada).
+      const beforePv = win.scrollTop;
+      pv.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, clientX: pvPoint.cx, clientY: pvPoint.cy, bubbles: true, cancelable: true }));
+      await settle();
+      const rowsNow = $$<HTMLElement>(".home-rows > section.row-section");
+      const aligned = rowsNow.some((el) => Math.abs(Math.round(el.getBoundingClientRect().top - win.getBoundingClientRect().top) - 44) <= 4);
+      check("cinema: roda sobre a prévia pagina a Início", Math.abs(win.scrollTop - beforePv) > 10 && aligned, `scroll ${Math.round(beforePv)} → ${Math.round(win.scrollTop)} alinhada=${aligned}`);
+      win.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+      await settle();
+    } else {
+      check("cinema: prévia (pulada: desligada na cópia)", true, "sem .hover-preview após 0,6 s");
+    }
+    unhover(card);
+    await sleep(300);
+    check("cinema: fundo persiste ao tirar o mouse", backdrop()?.dataset.atmoKey === expectKey, `key=${backdrop()?.dataset.atmoKey ?? ""}`);
+    await sleep(400);
+
+    // Sair do cartão ANTES de 0,5 s não pode travar o fundo.
+    const card2 = $$<HTMLElement>(".home-rows .card[data-id]").find((c) => c !== card && `${c.dataset.contentType}/${c.dataset.id}` !== expectKey);
+    if (card2) {
+      card2.scrollIntoView({ block: "center" });
+      await sleep(250);
+      const keyBefore = backdrop()?.dataset.atmoKey ?? "";
+      hover(card2);
+      await sleep(200);
+      card2.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, relatedTarget: document.body }));
+      card2.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: document.body }));
+      window.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 8, clientY: 8 }));
+      await sleep(700);
+      const afterLeave = backdrop()?.dataset.atmoKey ?? "";
+      check("cinema: sair do cartão antes de 0,5 s não trava o fundo", afterLeave === keyBefore, `ficou=${afterLeave} esperado=${keyBefore}`);
+    } else check("cinema: 2º cartão para o teste de saída antes de 0,5 s", true, "pulado: só um cartão distinto na Início");
+    await capture("cinema-locked");
+  } else check("cinema: cartão de título na Início", false, "nenhum .card[data-id]");
+
+  // Voltar com a rolagem até a página só do destaque solta a trava de hover das fileiras: o
+  // destaque em tela cheia volta a mostrar os destaques automáticos configurados pelo usuário.
+  if (scroller) {
+    const heroAtTop = $<HTMLElement>(".home .hero-carousel");
+    const wasLocked = heroAtTop?.dataset.locked === "true";
+    let guardReset = 0;
+    while (scroller.scrollTop > 1 && guardReset++ < rowCount + 4) {
+      scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: -120, bubbles: true, cancelable: true }));
+      await settle();
+    }
+    await sleep(120);
+    if (wasLocked && heroAtTop) {
+      const heroKey = heroAtTop.dataset.heroKey ?? "";
+      const infoNow = $<HTMLElement>(".home .hero-info:not(.ghost)")?.dataset.atmoKey ?? "";
+      const backNow = backdrop()?.dataset.atmoKey ?? "";
+      check("cinema: voltar com a rolagem à página do destaque solta o hover e mostra os destaques automáticos", !!heroKey && heroAtTop.dataset.locked !== "true" && infoNow === heroKey && backNow === heroKey, `hero=${heroKey} info=${infoNow} fundo=${backNow} travado=${heroAtTop.dataset.locked ?? "não"}`);
+    } else {
+      check("cinema: voltar com a rolagem à página do destaque solta o hover e mostra os destaques automáticos", true, "pulado: sem trava ativa antes de voltar ao topo");
+    }
+    // Volta para as fileiras (duas rolagens, como na seção 3) para os testes seguintes.
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+    await settle();
+    scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true }));
+    await settle();
+    await sleep(150);
+  }
+
+  // "Desfocar episódios não assistidos" (na cópia): o cartão e o fundo do episódio em andamento ficam desfocados.
+  const fullCw = await api.settingsGet();
+  const screensBefore = fullCw.settings.screens;
+  await api.settingsSet({ ...fullCw.settings, screens: { ...screensBefore, detailsBlurUnwatched: true } });
+  screensChanged({ ...screensNow(), detailsBlurUnwatched: true });
+  const cw = await waitFor(() => {
+    const c = $<HTMLElement>('[data-testid="home-continue"] .cw-card.cw-blurred') ?? $<HTMLElement>('[data-testid="home-continue"] .cw-card');
+    if (c) { c.scrollIntoView({ block: "center" }); return c; }
+    return null;
+  }, 10000);
+  if (cw) {
+    await sleep(300);
+    const isBlurredCard = cw.classList.contains("cw-blurred");
+    const cwKey = cw.dataset.key ?? "";
+    check("cinema: episódio não assistido fica desfocado no Continuar assistindo", isBlurredCard, `classes=${cw.className}`);
+    const cwEntry = (await api.libraryContinueWatching()).find((e) => e.key === cwKey) ?? null;
+    hover(cw);
+    const cwLock = await waitFor(() => (backdrop()?.dataset.atmoKey === `cw:${cwKey}` ? backdrop() : null), 5000);
+    check("cinema: hover 0,5 s em Continuar assistindo troca o fundo", !!cwLock, `key=${backdrop()?.dataset.atmoKey ?? ""}`);
+    let expected: Awaited<ReturnType<typeof api.details>>["meta"] | null = null;
+    if (cwEntry) {
+      try {
+        let d = await api.details(cwEntry.metaType, cwEntry.metaId);
+        if (!d.enriched) { try { d = await api.detailsEnriched(cwEntry.metaType, cwEntry.metaId); } catch { /* TMDB off: addon details */ } }
+        expected = d.meta;
+      } catch { /* no details addon for this entry */ }
+    }
+    if (cwEntry && expected) {
+      const expArt = expected.background ?? expected.poster ?? "";
+      const expName = expected.name;
+      const expDesc = expected.description ?? "";
+      const ready = await waitFor(() => {
+        const b = backdrop();
+        const info = $(".hero-info");
+        if (!b || !info) return null;
+        const artOk = !expArt || b.dataset.atmoArt === expArt;
+        const name = info.querySelector("h1")?.textContent?.trim() || info.querySelector<HTMLImageElement>(".hero-logo")?.alt || "";
+        const desc = info.querySelector(".hero-desc")?.textContent?.trim() ?? "";
+        const facts = info.querySelector(".meta-line")?.textContent?.trim() ?? "";
+        const rated = !!info.querySelector(".hero-ratings .hero-badge, .hero-ratings .hero-rate");
+        return artOk && name === expName && (!expDesc || desc.includes(expDesc.slice(0, 28))) && facts.length > 0 && rated ? { b, info, name } : null;
+      }, 10000);
+      check("cinema: Continuar assistindo mostra a capa oficial, título, sinopse e notas no fundo", !!ready && backdrop()?.dataset.atmoBlur === "false" && !$(".home-backdrop.blurred") && !!$(".hero-info .hero-ratings .hero-badge, .hero-info .hero-ratings .hero-rate"),
+        ready ? `título=${ready.name} arte oficial=${backdrop()?.dataset.atmoArt === expArt} blur=${backdrop()?.dataset.atmoBlur} sinopse=${ready.info.querySelector(".hero-desc")?.textContent?.trim().length ?? 0}` : `sem detalhes completos (arte=${backdrop()?.dataset.atmoArt === expArt} nome=${$(".hero-info h1")?.textContent?.trim() || $(".hero-info .hero-logo")?.getAttribute("alt") || ""})`);
+    } else {
+      check("cinema: Continuar assistindo mantém o fundo sem desfoque quando não há detalhes do título", !!cwLock && backdrop()?.dataset.atmoBlur === "false" && !$(".home-backdrop.blurred"), `detalhes=${!!expected} blur=${backdrop()?.dataset.atmoBlur}`);
+    }
+    unhover(cw);
+    await sleep(200);
+  } else check("cinema: Continuar assistindo na cópia de dados", false, "sem .cw-card");
+  await api.settingsSet({ ...fullCw.settings, screens: screensBefore });
+  screensChanged({ ...screensNow(), detailsBlurUnwatched: !!screensBefore.detailsBlurUnwatched });
+
+  // Pasta de coleção semeada na cópia: capa estática no fundo + GIF animado só no cartão.
+  const view = await api.homeRows();
+  const cats = view.rows.filter((r) => !r.collection).slice(0, 2);
+  const firstItems = cats[0] ? (await api.catalogPage(cats[0].key, null)).items : [];
+  const still = firstItems[0]?.landscapePoster ?? firstItems[0]?.poster ?? firstItems[0]?.banner ?? null;
+  const poster = firstItems[0]?.poster ?? null;
+  if (still) {
+    const sources = cats.map((c) => { const [addonId, type, ...rest] = c.key.split(":"); return { provider: "addon", addonId, type, catalogId: rest.join(":") }; });
+    const folders = [
+      { id: "capa", title: "Pasta estática", coverImageUrl: still, focusGifUrl: TEST_GIF, sources },
+      { id: "video", title: "Pasta vídeo", coverImageUrl: "https://example.invalid/clip.mp4", sources },
+      ...(poster ? [{ id: "poster", title: "Pasta pôster", tileShape: "poster", coverImageUrl: poster, sources }] : []),
+    ];
+    await invoke("uitest_seed_collections", { collections: [{ id: "cinema", title: "Coleção cinema", viewMode: "TABBED_GRID", showAllTab: true, folders }] });
+    const st = (await api.settingsGet()).settings;
+    const keys = view.rows.filter((r) => !r.collection).map((r) => r.key);
+    keys.unshift("collection_cinema");
+    await api.settingsSet({ ...st, home: { ...st.home, items: keys.map((key, order) => ({ key, order, enabled: true, customTitle: "", heroSourceEnabled: true })) } });
+    notifyRemoteChange(0, ["collections", "home"]);
+    const folder = await waitFor(() => {
+      const f = $<HTMLElement>('.home .collection-row[data-collection="cinema"] [data-folder="capa"]');
+      if (f) { f.scrollIntoView({ block: "center" }); return f; }
+      return null;
+    }, 15000);
+    if (folder) {
+      await sleep(250);
+      hover(folder);
+      await sleep(800);
+      const key = backdrop()?.dataset.atmoKey ?? "", art = backdrop()?.dataset.atmoArt ?? "";
+      check("cinema: pasta de coleção usa a imagem estática no fundo", key.startsWith("folder:") && art === still && art !== TEST_GIF, `key=${key} art=${art.slice(0, 60)}`);
+      unhover(folder);
+      const vf = $<HTMLElement>('.home .collection-row[data-collection="cinema"] [data-folder="video"]');
+      if (vf) {
+        vf.scrollIntoView({ block: "center" });
+        await sleep(200);
+        hover(vf);
+        await sleep(800);
+        const k2 = backdrop()?.dataset.atmoKey ?? "", a2 = backdrop()?.dataset.atmoArt ?? "";
+        check("cinema: pasta só com vídeo mantém a imagem anterior (nunca vídeo no fundo)", k2 === "folder:cinema/video" && a2 === still && !a2.includes(".mp4"), `key=${k2} art=${a2.slice(0, 48)}`);
+        unhover(vf);
+        await sleep(150);
+      } else check("cinema: pasta só com vídeo", false, "não apareceu");
+      const pf = poster ? $<HTMLElement>('.home .collection-row[data-collection="cinema"] [data-folder="poster"]') : null;
+      if (pf && poster) {
+        pf.scrollIntoView({ block: "center" });
+        await sleep(200);
+        hover(pf);
+        await sleep(800);
+        const k3 = backdrop()?.dataset.atmoKey ?? "", a3 = backdrop()?.dataset.atmoArt ?? "", f3 = backdrop()?.dataset.atmoFit ?? "";
+        check("cinema: capa em pé (pôster) aparece contida sobre cópia desfocada (sem esticar pixels)", k3 === "folder:cinema/poster" && a3 === poster && f3 === "contain", `key=${k3} fit=${f3}`);
+        unhover(pf);
+        await sleep(150);
+      } else check("cinema: pasta pôster semeada", true, "pulada: 1º item sem pôster");
+    } else check("cinema: fileira de coleção na Início", false, "pasta semeada não apareceu");
+  } else check("cinema: capa estática para a pasta de teste", false, "1º catálogo sem arte");
+
+  // 5) Início escondida sob Detalhes: a roda não age; ao voltar, posição e destaque continuam.
+  const anyCard = await waitFor(() => { const c = $<HTMLButtonElement>(".home-rows .card[data-id]"); if (c) { c.scrollIntoView({ block: "center" }); return c; } return null; }, 10000);
+  if (anyCard && scroller) {
+    const win = scroller;
+    await sleep(250);
+    const keepTop = win.scrollTop;
+    anyCard.click();
+    await waitFor(() => $(".details"), 15000);
+    const hiddenEv = new WheelEvent("wheel", { deltaY: 120, bubbles: true, cancelable: true });
+    win.dispatchEvent(hiddenEv);
+    await sleep(700);
+    check("cinema: roda não age com a Início escondida sob Detalhes", !!$(".details") && !hiddenEv.defaultPrevented, `detalhes=${!!$(".details")} prevenido=${hiddenEv.defaultPrevented}`);
+    await back();
+    await waitFor(() => $(".shell.on-home"), 5000);
+    await sleep(300);
+    check("cinema: ao voltar dos Detalhes, posição e Início continuam", Math.abs(win.scrollTop - keepTop) <= 1 && Math.round(sidebar.getBoundingClientRect().right) <= 1, `scroll=${Math.round(win.scrollTop)} sidebar=${Math.round(sidebar.getBoundingClientRect().right)}`);
+  }
+
+  // 6) Trocar de aba pelo menu e voltar para a Início: a barra lateral volta a ficar escondida
+  // (o foco que o botão clicado recebe não pode prendê-la aberta).
+  const navHome = $<HTMLButtonElement>('.sidebar [data-tab="home"]');
+  const navTv = $<HTMLButtonElement>('.sidebar [data-tab="tv"]');
+  if (navHome && navTv) {
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 2, clientY: 300, bubbles: true }));
+    await waitFor(() => $(".shell.sidebar-peek"), 2000);
+    await sleep(300);
+    navTv.focus({ focusVisible: false });
+    navTv.click();
+    await sleep(700);
+    check("cinema: trocar de aba pelo menu deixa a barra normal na outra aba", !!$(".shell.on-livetv") && !$(".shell.on-home") && Math.round(sidebar.getBoundingClientRect().left) === 0, `left=${Math.round(sidebar.getBoundingClientRect().left)}`);
+    navHome.focus({ focusVisible: false });
+    navHome.click();
+    await sleep(700);
+    check("cinema: ao voltar para a Início a barra some de novo (foco de clique não prende)", !!$(".shell.on-home") && Math.round(sidebar.getBoundingClientRect().right) <= 1, `right=${Math.round(sidebar.getBoundingClientRect().right)} on-home=${!!$(".shell.on-home")}`);
+    navHome.blur();
+  } else check("cinema: botões de aba na sidebar", false, "faltando [data-tab=home/tv]");
+
+  return {};
+}
+
+// ---------------- Details layout (phase `details-layout`) ----------------
+// New details page: hero info like the reference, tabs, horizontal season/episode rows,
+// 0.5 s season preview and the More like this grid. No playback, no source opened.
+async function detailsLayoutPhase(): Promise<Record<string, unknown>> {
+  const cards = await homeCards("series");
+  if (!cards.length) {
+    check("detalhes: série na Início para abrir", false, "nenhum card de série");
+    return {};
+  }
+  const card = cards[0];
+  click(card);
+  const opened = await expectDetails("detalhes: série aberta", card.dataset.id ?? null, "series");
+  if (!opened) return {};
+  const page = $$<HTMLElement>(".details").find(visible)!;
+  const episodesTab = await waitFor(() => $<HTMLElement>('.dt-tab[data-tab="episodes"]', page), 8000);
+  await waitFor(() => $('.dt-tab[data-tab="more"]', page), 6000);
+  const tabOrder = $$<HTMLButtonElement>(".dt-tabs .dt-tab", page).map((b) => b.dataset.tab ?? "");
+  const expectedOrder = ["episodes", "cast", "more", "details"].filter((id) => tabOrder.includes(id));
+  check("detalhes: aba Episódios é a inicial e as abas seguem Episódios → Elenco → Mais como este → Detalhes", !!episodesTab && episodesTab.getAttribute("aria-selected") === "true" && episodesTab.classList.contains("active") && tabOrder.join(",") === expectedOrder.join(",") && tabOrder[0] === "episodes" && tabOrder[tabOrder.length - 1] === "details", tabOrder.join(" → "));
+
+  // Hero info: date · seasons · runtime · age, logo ratings in one line, genres line and actions.
+  const meta = $(".details-info .meta-line", page)?.textContent?.trim() ?? "";
+  const seasonsInMeta = !!$(".details-info .dt-seasons", page);
+  const genresLine = $(".details-info .dt-genres-line", page)?.textContent?.trim() ?? "";
+  const ratings = $(".details-info .external-ratings", page);
+  if (ratings) await waitFor(() => ratings.querySelector(".ext-rating"), 5000);
+  const rateEls = ratings ? $$<HTMLElement>(".ext-rating", ratings) : [];
+  const rateCenters = rateEls.map((el) => { const r = el.getBoundingClientRect(); return r.top + r.height / 2; });
+  const ratingsSingleLine = rateEls.length > 0 && Math.max(...rateCenters) - Math.min(...rateCenters) <= 8;
+  const logos = ratings ? $$(".hero-rate-logo", ratings).length : 0;
+  check("detalhes: informações de data, temporadas, tempo e idade em uma linha", seasonsInMeta && /Temporada|temporadas/.test(meta) && !!$(".details-info .dt-age", page), meta);
+  check("detalhes: gêneros em linha própria e notas com os logos reais numa linha só", genresLine.length > 0 && !!ratings && logos === rateEls.length && ratingsSingleLine, `gêneros="${genresLine}" notas=${rateEls.length} logos=${logos} mesmaLinha=${ratingsSingleLine}`);
+
+  const primary = $<HTMLElement>(".details-info .dt-actions .dt-play.primary", page);
+  const rounds = $$<HTMLElement>(".details-info .dt-actions .dt-round, .details-info .dt-actions .fav-btn.round", page);
+  const primaryRadius = primary ? parseFloat(getComputedStyle(primary).borderRadius) : 0;
+  const roundRadius = rounds.length ? parseFloat(getComputedStyle(rounds[0]).borderRadius) : 0;
+  check("detalhes: ações em pílula primária e botões redondos", !!primary && primary.offsetHeight >= 50 && primaryRadius >= 26 && rounds.length >= 1 && roundRadius >= 22, `primário=${primary?.offsetHeight ?? 0}px raio=${primaryRadius} redondos=${rounds.length}`);
+
+  // Episodes: horizontal row like Home, dragged sideways; season strip also never wraps.
+  const epRow = await waitFor(() => $<HTMLElement>('[data-testid="episodes-row"]', page), 5000);
+  await waitFor(() => epRow && epRow.querySelector(".episode"), 5000);
+  const epTotal = epRow ? $$(".episode", epRow).length : 0;
+  const epStyle = epRow ? getComputedStyle(epRow) : null;
+  check("detalhes: episódios numa fileira horizontal", !!epRow && epTotal > 0 && epStyle?.flexDirection === "row" && epStyle?.flexWrap === "nowrap" && /auto|scroll/.test(epStyle?.overflowX ?? ""), `episódios=${epTotal} direção=${epStyle?.flexDirection} overflowX=${epStyle?.overflowX}`);
+  if (epRow && epTotal > 1 && epRow.scrollWidth > epRow.clientWidth + 40) {
+    const d0 = $$<HTMLElement>(".episode", epRow)[0];
+    const before = epRow.scrollLeft;
+    d0.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 41, clientX: 900, clientY: 600, pointerType: "mouse" }));
+    d0.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 41, clientX: 760, clientY: 600, pointerType: "mouse" }));
+    await sleep(70);
+    const moved = epRow.scrollLeft - before;
+    const dragging = epRow.classList.contains("is-dragging");
+    d0.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 41, clientX: 760, clientY: 600, pointerType: "mouse" }));
+    await sleep(60);
+    check("detalhes: arrastar para o lado rola a fileira de episódios", moved >= 20 && dragging && !epRow.classList.contains("is-dragging"), `scroll=${Math.round(moved)} arrastando=${dragging}`);
+  } else {
+    check("detalhes: arrastar para o lado rola a fileira de episódios", true, `pulada: fileira sem sobra (${epRow ? Math.round(epRow.scrollWidth - epRow.clientWidth) : 0} px)`);
+  }
+
+  const seasonTabs = $<HTMLElement>(".dt-episodes .season-tabs", page);
+  const seasonStyle = seasonTabs ? getComputedStyle(seasonTabs) : null;
+  check("detalhes: temporadas numa fita horizontal que não quebra", !!seasonTabs && seasonStyle?.flexWrap === "nowrap" && /auto|scroll/.test(seasonStyle?.overflowX ?? ""), `temporadas=${seasonTabs ? $$(".season-tab", seasonTabs).length : 0} wrap=${seasonStyle?.flexWrap} overflowX=${seasonStyle?.overflowX}`);
+  if (seasonTabs && seasonTabs.scrollWidth > seasonTabs.clientWidth + 30) {
+    const t0 = $$<HTMLElement>(".season-tab", seasonTabs)[0];
+    const before = seasonTabs.scrollLeft;
+    t0.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 42, clientX: 800, clientY: 500, pointerType: "mouse" }));
+    t0.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, pointerId: 42, clientX: 660, clientY: 500, pointerType: "mouse" }));
+    await sleep(70);
+    const moved = seasonTabs.scrollLeft - before;
+    t0.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerId: 42, clientX: 660, clientY: 500, pointerType: "mouse" }));
+    await sleep(60);
+    check("detalhes: arrastar para o lado rola a fita de temporadas", moved >= 20, `scroll=${Math.round(moved)}`);
+  } else {
+    check("detalhes: arrastar para o lado rola a fita de temporadas", true, `pulada: fita sem sobra (${seasonTabs ? Math.round(seasonTabs.scrollWidth - seasonTabs.clientWidth) : 0} px)`);
+  }
+
+  // Season preview: after 0.5 s resting on a season (not before), showing only that season's own
+  // artwork (never an episode still) and a discreet episode count — no season number text.
+  let expectedMeta: Awaited<ReturnType<typeof api.details>>["meta"] | null = null;
+  try {
+    let d = await api.details("series", opened.id);
+    if (!d.enriched) { try { d = await api.detailsEnriched("series", opened.id); } catch { /* TMDB off */ } }
+    expectedMeta = d.meta;
+  } catch { /* no details */ }
+  const seasonBtns = $$<HTMLButtonElement>(".dt-episodes .season-tab", page);
+  const targetSeason = seasonBtns[seasonBtns.length > 1 ? 1 : 0];
+  if (targetSeason) {
+    const r = targetSeason.getBoundingClientRect();
+    targetSeason.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerId: 43, pointerType: "mouse", clientX: r.left + 12, clientY: r.top + 10 }));
+    await sleep(280);
+    const tooEarly = !$(".season-preview");
+    await sleep(360);
+    const pv = $<HTMLElement>(".season-preview");
+    const img = pv?.querySelector<HTMLImageElement>(".season-preview-art img");
+    const targetNum = Number(targetSeason.dataset.season);
+    const list = expectedMeta?.videos.filter((v) => v.season === targetNum) ?? [];
+    const expectedArt = list.find((v) => v.seasonPoster?.trim())?.seasonPoster
+      ?? expectedMeta?.seasonPosters?.[String(targetNum)]
+      ?? expectedMeta?.poster
+      ?? expectedMeta?.background
+      ?? "";
+    const src = img?.getAttribute("src") ?? "";
+    const episodeStills = new Set(list.map((v) => v.thumbnail).filter(Boolean));
+    const wrongEpisodeArt = !!src && episodeStills.has(src) && src !== expectedArt;
+    const count = pv?.querySelector(".season-preview-count")?.textContent?.trim() ?? "";
+    const noSeasonTitle = !/Temporada|Especiais/.test(pv?.textContent ?? "") && !pv?.querySelector(".season-preview-text");
+    const artOk = expectedArt ? src === expectedArt : !!src;
+    check("detalhes: prévia da temporada mostra só a arte certa da temporada e a contagem discreta", tooEarly && !!pv && pv.dataset.season === targetSeason.dataset.season && artOk && !wrongEpisodeArt && noSeasonTitle && /episódios/.test(count),
+      pv ? `temporada ${pv.dataset.season}; arte=${artOk ? "da temporada" : "outra"}${wrongEpisodeArt ? " (still de episódio!)" : ""}; contagem="${count}"; sem título=${noSeasonTitle}` : "sem .season-preview");
+    targetSeason.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerId: 43, pointerType: "mouse", relatedTarget: document.body }));
+    await sleep(120);
+    check("detalhes: prévia da temporada some ao sair", !$(".season-preview"), $(".season-preview") ? "ainda visível" : "fechada");
+  } else {
+    check("detalhes: prévia da temporada mostra só a arte certa da temporada e a contagem discreta", false, "sem .season-tab");
+  }
+
+  // Tabs: cast, More like this grid and Details.
+  const tabsNow = () => $$<HTMLButtonElement>(".dt-tabs .dt-tab", page);
+  const castTab = tabsNow().find((b) => b.dataset.tab === "cast");
+  if (castTab) {
+    click(castTab);
+    const people = await waitFor(() => $$(".dt-cast .person", page).length > 0 ? $$(".dt-cast .person", page) : null, 3000);
+    check("detalhes: aba Elenco mostra o elenco", !!people && castTab.classList.contains("active"), people ? `${people.length} pessoa(s)` : "vazio");
+  } else check("detalhes: aba Elenco", true, "pulada: sem elenco nos dados");
+
+  const moreTab = tabsNow().find((b) => b.dataset.tab === "more");
+  if (moreTab) {
+    click(moreTab);
+    const grid = await waitFor(() => $<HTMLElement>(".dt-more .mlt-grid", page), 6000);
+    const cardsMlt = grid ? $$<HTMLElement>(".mlt-card", grid) : [];
+    const first = cardsMlt[0] ?? null;
+    const metaLabel = first?.querySelector(".mlt-meta-label")?.textContent?.trim() ?? "";
+    const score = first?.querySelector(".mlt-score")?.textContent?.trim() ?? "";
+    const hasArt = !!first?.querySelector(".mlt-art img");
+    const withGenre = cardsMlt.filter((c) => (c.querySelector(".mlt-meta-label")?.textContent ?? "").includes("|")).length;
+    const metaOk = metaLabel.length > 0 && (metaLabel.includes("|") || /^\d{4}/.test(metaLabel));
+    check("detalhes: aba Mais como este em grade de pôsteres (ano | gênero e nota sobre a arte)", !!grid && cardsMlt.length > 0 && hasArt && metaOk && score.length > 0 && !!first?.querySelector(".mlt-title")?.textContent?.trim(), grid ? `${cardsMlt.length} título(s); 1º: "${metaLabel}" · ${score}; com gênero=${withGenre}` : "sem grade");
+  } else check("detalhes: aba Mais como este", true, "pulada: sem títulos semelhantes nos dados");
+
+  const detailsTab = tabsNow().find((b) => b.dataset.tab === "details");
+  if (detailsTab) {
+    click(detailsTab);
+    const about = await waitFor(() => $<HTMLElement>('[data-testid="about"] .dt-about-card', page), 3000);
+    const facts = about ? $$(".fact", about).length : 0;
+    const prod = about?.querySelector('[data-testid="production"]');
+    check("detalhes: aba Detalhes mostra dados do título e estúdios", !!about && facts > 0, `fatos=${facts} estúdios=${!!prod}`);
+  } else check("detalhes: aba Detalhes", false, "sem aba Detalhes");
+
+  if (episodesTab) {
+    click(episodesTab);
+    const rowBack = await waitFor(() => $('[data-testid="episodes-row"] .episode', page), 3000);
+    check("detalhes: voltar para Episódios mantém a fileira", !!rowBack, rowBack ? "fileira visível" : "sumiu");
+  }
+  await capture("details-layout");
+  await back();
+  return {};
+}
+
 export async function runUiTest() {
   const started = performance.now();
   const phase = await invoke<string>("uitest_phase").catch(() => "");
@@ -1616,6 +2288,8 @@ export async function runUiTest() {
       else if (phase === "install-check") extra = await installCheck();
       else if (phase === "readme-shots") extra = await readmeShots();
       else if (phase === "collections") extra = await collectionsPhase();
+      else if (phase === "home-cinema") extra = await homeCinemaPhase();
+      else if (phase === "details-layout") extra = await detailsLayoutPhase();
       else if (phase.startsWith("enhance:")) extra = await enhancePhase(decodeURIComponent(phase.slice("enhance:".length)));
       else if (phase.startsWith("account-verify:")) await accountVerify(JSON.parse(decodeURIComponent(phase.slice("account-verify:".length))));
       else if (phase.startsWith("manage-verify:")) await manageVerify(JSON.parse(decodeURIComponent(phase.slice("manage-verify:".length))));

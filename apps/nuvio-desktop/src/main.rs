@@ -13,12 +13,20 @@ mod account;
 mod api;
 mod audio_sync;
 mod bench;
+#[cfg(windows)]
+mod capture;
+#[cfg(not(windows))]
+#[path = "capture_linux.rs"]
 mod capture;
 mod manage;
 mod p2p;
 mod pip;
 mod selftest;
 mod sources;
+#[cfg(windows)]
+mod speech;
+#[cfg(not(windows))]
+#[path = "speech_linux.rs"]
 mod speech;
 mod services;
 mod debrid;
@@ -163,9 +171,27 @@ impl AppState {
             video: self.video.lock().expect("video lock").clone(),
             audio_url,
         };
+        #[cfg(windows)]
         let hwnd = *self.hwnd.lock().expect("hwnd lock");
+        #[cfg(not(windows))]
+        let hwnd = {
+            let window = app.get_webview_window("main").ok_or_else(|| "janela principal não encontrada".to_string())?;
+            window_native_id(&window)?
+        };
         let player = Player::open(api.clone(), hwnd, session, &load, sink).map_err(|e| e.to_string())?;
         *self.player.lock().expect("player lock") = Some(player);
+        // WSLg's RAIL keeps the newest top-level surface above older ones. mpv's video window is
+        // mapped after the app window, so remap the app once to lift its transparent UI (and the
+        // player controls) above the video. On X11/XWayland with a compositor the window manager
+        // already keeps the _NET_WM_STATE_BELOW video window below the app.
+        #[cfg(not(windows))]
+        if std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some() {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.hide();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
         let (major, minor) = api.client_api_version();
         Ok(PlayerInfo { session, libmpv_api: format!("{major}.{minor}") })
     }
@@ -362,6 +388,9 @@ fn show_main_window(window: &tauri::WebviewWindow) {
 #[tauri::command]
 fn window_ready(window: tauri::WebviewWindow) {
     show_main_window(&window);
+    if let Ok(id) = window_native_id(&window) {
+        *window.app_handle().state::<AppState>().hwnd.lock().expect("hwnd lock") = id;
+    }
 }
 
 /// `"selftest"` when the window is driven by the automated player tests (the UI then shows only
@@ -429,8 +458,29 @@ fn window_set_fullscreen(window: tauri::WebviewWindow, fullscreen: bool) -> Resu
     window.set_fullscreen(fullscreen).map_err(|e| e.to_string())
 }
 
-/// Makes the webview background transparent so the video container below shows through
-/// (`ICoreWebView2Controller2::put_DefaultBackgroundColor`, as in player_bridge.cpp).
+/// Native window id of the Tauri window (Win32 HWND on Windows, X11 XID on Linux/XWayland).
+#[cfg(windows)]
+pub fn window_native_id<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<isize, String> {
+    window.hwnd().map(|h| h.0 as isize).map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+pub fn window_native_id<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> Result<isize, String> {
+    use gtk::prelude::WidgetExt;
+    use gdkx11::glib::translate::ToGlibPtr;
+    let gtk_window = window.gtk_window().map_err(|e| format!("janela GTK indisponível: {e}"))?;
+    let gdk_window = gtk_window.window().ok_or_else(|| "janela GTK sem GdkWindow".to_string())?;
+    // SAFETY: the GdkWindow is an X11 window (GDK_BACKEND=x11) and lives during this call.
+    let raw: *mut gdkx11::gdk::ffi::GdkWindow = gdk_window.to_glib_none().0;
+    let xid = unsafe { gdkx11::ffi::gdk_x11_window_get_xid(raw.cast::<gdkx11::ffi::GdkX11Window>()) };
+    if xid == 0 {
+        return Err("vídeo embutido exige X11/XWayland (GDK_BACKEND=x11)".into());
+    }
+    Ok(xid as isize)
+}
+
+/// Makes the webview background transparent so the video container below shows through.
+#[cfg(windows)]
 fn make_webview_transparent(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|webview| {
         use webview2_com::Microsoft::Web::WebView2::Win32::{ICoreWebView2Controller2, COREWEBVIEW2_COLOR};
@@ -443,8 +493,14 @@ fn make_webview_transparent(window: &tauri::WebviewWindow) -> tauri::Result<()> 
     })
 }
 
+#[cfg(not(windows))]
+fn make_webview_transparent(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    Ok(())
+}
+
 /// Asks WebView2 to lower its memory use (`ICoreWebView2_19::put_MemoryUsageTargetLevel`).
 /// Measured in the player self-test before being used by the app.
+#[cfg(windows)]
 pub fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) -> tauri::Result<()> {
     window.with_webview(move |webview| {
         use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -461,6 +517,11 @@ pub fn set_webview_low_memory(window: &tauri::WebviewWindow, low: bool) -> tauri
             }
         }
     })
+}
+
+#[cfg(not(windows))]
+pub fn set_webview_low_memory(_window: &tauri::WebviewWindow, _low: bool) -> tauri::Result<()> {
+    Ok(())
 }
 
 /// NextGen data store (`%APPDATA%\NuvioNextGen`), migrated once from the current app's data:
@@ -490,6 +551,13 @@ fn open_app_store() -> nuvio_store::nextgen::AppStore {
 }
 
 fn main() {
+    // Embedding the libmpv video needs an X11 window: prefer the X11/XWayland backend whenever an
+    // X display is available (WSLg, most Wayland desktops with XWayland, Flatpak --socket=x11).
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("DISPLAY").is_some() && std::env::var_os("NUVIO_ALLOW_WAYLAND").is_none() {
+        // SAFETY: called once at process start before any thread is spawned.
+        unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+    }
     let selftest = selftest::requested();
     tauri::Builder::default()
         .manage({
@@ -619,6 +687,7 @@ fn main() {
             api::plugins_remove,
             api::livetv_matches,
             api::livetv_logo,
+api::image_bytes,
             api::livetv_match_channels,
             playlists::m3u_add,
             playlists::m3u_remove,
@@ -731,15 +800,22 @@ fn main() {
                     });
                 }));
             }
-            let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Nuvio Astra")
                 .inner_size(1280.0, 760.0)
                 .min_inner_size(800.0, 480.0)
+                // Frameless window: the interface draws its own minimise / maximise / close buttons
+                // at the top-right (visible when the pointer reaches the top) and the drag strip.
+                .decorations(false)
                 // Normal use: created hidden and shown maximized by `window_ready` once the interface
                 // has painted (no white/black frame while the webview starts). The automated tests
                 // keep the visible fixed-size window they measure.
-                .visible(selftest.is_some() || uitest::requested().is_some())
-                .build()?;
+                .visible(selftest.is_some() || uitest::requested().is_some());
+            // WebKitGTK needs an RGBA window + transparent webview background so the X11 video
+            // window below it shows through the player "hole" (Windows uses WebView2 COM).
+            #[cfg(not(windows))]
+            let builder = builder.transparent(true);
+            let window = builder.build()?;
             if selftest.is_none() && uitest::requested().is_none() {
                 // Safety net: show the window even if the interface never reports.
                 let handle = app.handle().clone();
@@ -767,7 +843,9 @@ fn main() {
                 account::start_loop(app.handle().clone());
                 simkl::import_on_start(app.handle());
             }
-            let hwnd = window.hwnd()?.0 as isize;
+            // On Linux the GTK window may not be realized yet here; the id is read again on
+            // `window_ready` and when the player opens.
+            let hwnd = window_native_id(&window).unwrap_or(0);
             *app.state::<AppState>().hwnd.lock().expect("hwnd lock") = hwnd;
             if uitest::requested().is_some() {
                 // Screen captures need the window in front.
@@ -779,8 +857,8 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            // The video container is a child window: keep it the size of the main window.
-            tauri::WindowEvent::Resized(_) => {
+            // The video window follows the main window's geometry and stays right below it.
+            tauri::WindowEvent::Resized(_) | tauri::WindowEvent::Moved(_) => {
                 let _ = window.app_handle().state::<AppState>().with_player(|p| {
                     p.fit_to_host();
                     Ok(())
@@ -789,6 +867,10 @@ fn main() {
             // Back to the app: what other devices changed is fetched.
             tauri::WindowEvent::Focused(true) => {
                 let app = window.app_handle().clone();
+                let _ = app.state::<AppState>().with_player(|p| {
+                    p.fit_to_host();
+                    Ok(())
+                });
                 app.state::<AppState>().sync_signals.focus.notify_one();
                 // Coming back from Nuvio: its hero choice shows at once.
                 tauri::async_runtime::spawn_blocking(move || account::follow_nuvio(&app));

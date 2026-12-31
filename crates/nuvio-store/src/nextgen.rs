@@ -30,8 +30,20 @@ fn io(path: &Path) -> impl FnOnce(std::io::Error) -> StoreError + '_ {
 }
 
 pub fn default_app_dir() -> Result<PathBuf, StoreError> {
-    let base = std::env::var_os("APPDATA").map(PathBuf::from).ok_or(StoreError::DataDirNotFound)?;
-    Ok(base.join("NuvioNextGen"))
+    #[cfg(windows)]
+    {
+        let base = std::env::var_os("APPDATA").map(PathBuf::from).ok_or(StoreError::DataDirNotFound)?;
+        return Ok(base.join("NuvioNextGen"));
+    }
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("XDG_DATA_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").filter(|v| !v.is_empty()).map(|h| PathBuf::from(h).join(".local").join("share")))
+            .ok_or(StoreError::DataDirNotFound)?;
+        Ok(base.join("nuvio-nextgen"))
+    }
 }
 
 #[derive(Serialize, Deserialize)]

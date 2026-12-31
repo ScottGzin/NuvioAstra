@@ -5,6 +5,10 @@ pub mod addons;
 pub mod collections;
 pub mod enrich;
 pub mod epg;
+#[cfg(windows)]
+pub mod fonts;
+#[cfg(not(windows))]
+#[path = "fonts_linux.rs"]
 pub mod fonts;
 pub mod home;
 pub mod language_aliases;

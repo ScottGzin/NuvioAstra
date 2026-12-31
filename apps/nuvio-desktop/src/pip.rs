@@ -44,9 +44,9 @@ pub fn set(app: &AppHandle, state: &AppState, enabled: bool, title: &str) -> Res
         .build()
         .map_err(|e| format!("janela do picture-in-picture: {e}"))?;
     let entered = crate::make_webview_transparent(&window)
-        .and_then(|()| window.hwnd())
         .map_err(|e| e.to_string())
-        .and_then(|hwnd| state.with_player(|p| p.enter_picture_in_picture(hwnd.0 as isize).map_err(|e| e.to_string())));
+        .and_then(|()| crate::window_native_id(&window))
+        .and_then(|native| state.with_player(|p| p.enter_picture_in_picture(native).map_err(|e| e.to_string())));
     if let Err(error) = entered {
         let _ = window.destroy();
         return Err(error);

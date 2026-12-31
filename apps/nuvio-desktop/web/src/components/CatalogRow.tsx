@@ -9,6 +9,7 @@ import type { HomeRow, MetaPreview } from "../types";
 import { PosterCard } from "./PosterCard";
 import { useInView } from "./useInView";
 import { addonLabel, localizeCatalogTitle, t } from "../i18n";
+import type { HomeHover } from "../homeAtmo";
 
 interface Props {
   row: HomeRow;
@@ -19,9 +20,11 @@ interface Props {
   /** Titles shown in the row; the rest is in the catalog screen opened by the "+" card. */
   limit?: number;
   onSeeAll?(row: HomeRow): void;
+  /** Home: 1 s hover on a card swaps the full-screen atmosphere. */
+  homeHover?: HomeHover;
 }
 
-export function CatalogRow({ row, onOpen, onLoaded, genre = null, limit, onSeeAll }: Props) {
+export function CatalogRow({ row, onOpen, onLoaded, genre = null, limit, onSeeAll, homeHover }: Props) {
   const [ref, inView] = useInView<HTMLElement>();
   const [items, setItems] = useState<MetaPreview[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -60,8 +63,6 @@ export function CatalogRow({ row, onOpen, onLoaded, genre = null, limit, onSeeAl
     if (el && !limited && nextSkip !== null && el.scrollLeft + el.clientWidth > el.scrollWidth - 600) void load(nextSkip);
   };
 
-  const scrollBy = (dir: number) => track.current?.scrollBy({ left: dir * track.current.clientWidth * 0.85, behavior: "smooth" });
-
   // A catalog that answered with nothing is hidden, like the original's empty rows.
   if (items !== null && items.length === 0) return null;
   const shown = items && limited ? items.slice(0, limit) : items;
@@ -72,13 +73,6 @@ export function CatalogRow({ row, onOpen, onLoaded, genre = null, limit, onSeeAl
       <header className="row-header">
         <h2>{localizeCatalogTitle(row.title)}</h2>
         <span className="muted small">{addonLabel(row.addonName)}</span>
-        <span className="spacer" />
-        {items && (
-          <>
-            <button className="icon-btn" aria-label={t("Anterior")} onClick={() => scrollBy(-1)}>‹</button>
-            <button className="icon-btn" aria-label={t("Próximo")} onClick={() => scrollBy(1)}>›</button>
-          </>
-        )}
       </header>
       {error ? (
         <div className="row-error">
@@ -88,7 +82,7 @@ export function CatalogRow({ row, onOpen, onLoaded, genre = null, limit, onSeeAl
       ) : (
         <div className="row-track" ref={track} onScroll={onScroll}>
           {shown
-            ? shown.map((item) => <PosterCard key={`${item.contentType}/${item.id}`} item={item} onOpen={onOpen} />)
+            ? shown.map((item) => <PosterCard key={`${item.contentType}/${item.id}`} item={item} onOpen={onOpen} homeHover={homeHover} />)
             : Array.from({ length: 8 }, (_, i) => <div key={i} className="card skeleton" />)}
           {seeAll && (
             <div className="card-wrap see-all-wrap">

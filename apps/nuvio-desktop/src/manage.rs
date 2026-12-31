@@ -269,8 +269,11 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub(crate) fn open_in_browser(_: &str) -> Result<(), String> {
-    Err("not supported".into())
+pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("endereço inválido".into());
+    }
+    std::process::Command::new("xdg-open").arg(url).spawn().map(drop).map_err(|_| "Não foi possível abrir o navegador.".into())
 }
 
 // ---------------- Profiles ----------------

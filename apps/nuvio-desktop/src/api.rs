@@ -318,6 +318,42 @@ pub async fn livetv_logo(url: String) -> Result<tauri::ipc::Response, String> {
     crate::services::matches::logo(&url).await.map(tauri::ipc::Response::new)
 }
 
+/// Raw image bytes for a public http(s) URL, used by the interface to pick a dominant colour for
+/// the hover border (the WebView cannot read pixels of cross-origin images). Images only, up to
+/// 6 MB; the interface caches the colour per URL.
+#[tauri::command]
+pub async fn image_bytes(url: String) -> Result<tauri::ipc::Response, String> {
+    const MAX_IMAGE: usize = 6 * 1024 * 1024;
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("endereço de imagem não permitido".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(10))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client
+        .get(&url)
+        .header("user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36 NuvioAstra")
+        .header("accept", "image/avif,image/webp,image/png,image/*;q=0.8")
+        .send()
+        .await
+        .map_err(|e| e.to_string())?
+        .error_for_status()
+        .map_err(|e| e.to_string())?;
+    let is_image = response.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.starts_with("image/"));
+    if !is_image {
+        return Err("não é uma imagem".into());
+    }
+    if response.content_length().is_some_and(|len| len as usize > MAX_IMAGE) {
+        return Err("imagem grande demais".into());
+    }
+    let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.len() > MAX_IMAGE {
+        return Err("imagem grande demais".into());
+    }
+    Ok(tauri::ipc::Response::new(bytes.to_vec()))
+}
+
 /// "Jogos de hoje" (ESPN, nothing from the addons).
 #[tauri::command]
 pub async fn livetv_matches(tz_offset_minutes: i64, day: Option<i64>) -> Result<crate::services::matches::MatchesView, String> {
@@ -480,7 +516,7 @@ pub async fn subtitle_fonts(state: State<'_, AppState>) -> Result<fonts::FontLis
 /// Opens the Windows file dialog. `None` = cancelled.
 #[tauri::command]
 pub async fn subtitle_font_import<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, state: State<'_, AppState>) -> Result<Option<fonts::Font>, String> {
-    let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or_default();
+    let owner = crate::window_native_id(&window).unwrap_or_default();
     let picked = tauri::async_runtime::spawn_blocking(move || fonts::choose_file(owner)).await.map_err(|e| e.to_string())?;
     picked.map(|path| fonts::import(&state.app_store, &path)).transpose()
 }

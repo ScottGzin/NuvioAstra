@@ -10,6 +10,9 @@ import { clock, episodeCode, lastWatched, remaining, removeHistory, useLibraryVe
 import type { HistoryEntry, ScreenSettings } from "../types";
 import { airDate } from "../player/episodes";
 import { useScreens } from "../screens";
+import { atmoFromContinue, cachedTitleDetails, loadTitleDetails, type HomeHover } from "../homeAtmo";
+import { useInView } from "./useInView";
+import { dominantColor, queueColor } from "../dominantColor";
 import { t } from "../i18n";
 
 interface CardProps {
@@ -18,21 +21,43 @@ interface CardProps {
   onRemove?(entry: HistoryEntry): void;
   /** Settings → Continuar assistindo (default look when absent). */
   look?: Pick<ScreenSettings, "cwStyle" | "cwEpisodeThumbnails" | "detailsBlurUnwatched">;
+  /** Home: resting the mouse 1 s on the card swaps the full-screen atmosphere. */
+  homeHover?: HomeHover;
 }
 
-export const ContinueCard = memo(function ContinueCard({ entry, onResume, onRemove, look }: CardProps) {
+export const ContinueCard = memo(function ContinueCard({ entry, onResume, onRemove, look, homeHover }: CardProps) {
   const style = look?.cwStyle ?? "card";
   const image = style === "poster"
     ? entry.poster ?? entry.background
     : (look?.cwEpisodeThumbnails !== false ? entry.episodeThumbnail : null) ?? entry.background ?? entry.poster;
-  // "Desfocar episódios não assistidos" (one option for every screen): a next episode not started.
-  const blurred = !!look?.detailsBlurUnwatched && entry.nextUp && !entry.inProgress;
+  // "Desfocar episódios não assistidos": every episode not yet completed (started or not).
+  const blurred = !!look?.detailsBlurUnwatched && entry.season != null && !entry.completed;
+  const [ring, setRing] = useState<string | null>(null);
+  const [viewRef, near] = useInView<HTMLDivElement>("250px");
+  // Warm the full title details (official backdrop, logo, synopsis, ratings) when the card comes
+  // near the screen, so the hover atmosphere does not depend on a request started at hover time.
+  useEffect(() => {
+    if (near) void loadTitleDetails(entry.metaType, entry.metaId);
+  }, [near, entry.metaType, entry.metaId]);
+  const atmo = () => atmoFromContinue(entry, cachedTitleDetails(entry.metaType, entry.metaId));
   const code = episodeCode(entry);
   const left = remaining(entry);
   const fresh = entry.nextUp && !entry.inProgress;
   return (
-    <div className={`cw-wrap cw-style-${style}`}>
-      <button className={`cw-card ${blurred ? "cw-blurred" : ""}`} onClick={() => onResume(entry)} data-key={entry.key} data-next-up={entry.nextUp || undefined} title={fresh ? t("Próximo episódio de {title}", { title: entry.title }) : t("Continuar {title}", { title: entry.title })}>
+    <div className={`cw-wrap cw-style-${style}`} ref={viewRef}>
+      <button
+        className={`cw-card ${blurred ? "cw-blurred" : ""}`}
+        style={ring ? ({ "--ring": ring } as React.CSSProperties) : undefined}
+        onClick={() => {
+          homeHover?.leave(atmo());
+          onResume(entry);
+        }}
+        onPointerEnter={() => {
+          homeHover?.enter(atmo());
+          if (image) void dominantColor(image).then((c) => { if (c) setRing(c); });
+        }}
+        onPointerLeave={() => homeHover?.leave(atmo())}
+        data-key={entry.key} data-next-up={entry.nextUp || undefined} title={fresh ? t("Próximo episódio de {title}", { title: entry.title }) : t("Continuar {title}", { title: entry.title })}>
         <div className="cw-art">
           {image ? <img src={image} alt="" loading="lazy" decoding="async" draggable={false} /> : <span className="card-fallback">{entry.title}</span>}
           <span className="cw-play" aria-hidden>▶</span>
@@ -102,12 +127,21 @@ export function arrangeContinueWatching(items: HistoryEntry[], s: Pick<ScreenSet
 }
 
 /** Home row (hidden when empty), like the original's Continue watching section at the top. */
-export function ContinueWatchingRow({ onResume, onOpenEntry }: { onResume(entry: HistoryEntry): void; onOpenEntry?(entry: HistoryEntry): void }) {
+export function ContinueWatchingRow({ onResume, onOpenEntry, homeHover }: { onResume(entry: HistoryEntry): void; onOpenEntry?(entry: HistoryEntry): void; homeHover?: HomeHover }) {
   const version = useLibraryVersion();
   const screens = useScreens();
   const [all, setItems] = useState<HistoryEntry[]>([]);
   useEffect(() => loadContinueWatching(setItems), [version]);
   const items = arrangeContinueWatching(all, screens);
+  // Warm the hover border colours of the row before the pointer gets there.
+  useEffect(() => {
+    for (const e of items.slice(0, 16)) {
+      const img = screens.cwStyle === "poster"
+        ? e.poster ?? e.background
+        : (screens.cwEpisodeThumbnails !== false ? e.episodeThumbnail : null) ?? e.background ?? e.poster;
+      if (img) queueColor(img);
+    }
+  }, [items, screens.cwStyle, screens.cwEpisodeThumbnails]);
   if (!screens.cwVisible || !items.length) return null;
   // `ContinueWatchingClickAction`: STREAM (sources, at the saved point), DETAILS, or DETAILS only
   // for episodes not out yet.
@@ -123,7 +157,7 @@ export function ContinueWatchingRow({ onResume, onOpenEntry }: { onResume(entry:
       </header>
       <div className={`row-track cw-track-${screens.cwStyle}`}>
         {items.map((e) => (
-          <ContinueCard key={e.key} entry={e} onResume={click} onRemove={(x) => void removeHistory(x.key)} look={screens} />
+          <ContinueCard key={e.key} entry={e} onResume={click} onRemove={(x) => void removeHistory(x.key)} look={screens} homeHover={homeHover} />
         ))}
       </div>
     </section>

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nuvio Astra
+Comment=Seu centro de streaming: catálogos, biblioteca e player integrado
+Exec=nuvio-astra
+Icon=tv.nuvio.nextgen
+Terminal=false
+Categories=AudioVideo;Video;Player;
+StartupNotify=true
+StartupWMClass=nuvio-desktop

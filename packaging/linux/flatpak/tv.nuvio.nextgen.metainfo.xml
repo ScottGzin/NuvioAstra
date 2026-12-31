@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>tv.nuvio.nextgen</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Nuvio Astra</name>
+  <summary>Catálogos, biblioteca e player de mídia em um só app</summary>
+  <description>
+    <p>Nuvio Astra reúne catálogos de addons, busca, biblioteca, continuar assistindo e um player
+    integrado com libmpv, com suporte a legendas, áudio e fontes adicionais.</p>
+  </description>
+  <launchable type="desktop-id">tv.nuvio.nextgen.desktop</launchable>
+  <url type="homepage">https://github.com/ScottGzin/NuvioAstra</url>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.2.0" date="2026-12-30" />
+  </releases>
+</component>

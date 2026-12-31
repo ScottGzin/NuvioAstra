@@ -176,7 +176,10 @@ export interface MetaDetails {
   logo: string | null; description: string | null; releaseInfo: string | null; imdbRating: string | null;
   ageRating: string | null; status: string | null; runtime: string | null; genres: string[]; director: string[];
   writer: string[]; cast: MetaPerson[]; country: string | null; awards: string | null; language: string | null;
-  website: string | null; defaultVideoId: string | null; videos: MetaVideo[];
+  website: string | null; defaultVideoId: string | null;
+  /** Addon season artwork by season number (keys are season numbers as strings). */
+  seasonPosters?: Record<string, string>;
+  videos: MetaVideo[];
 }
 
 /** What the details page needs to ask `meta_details`: the addon's own type and id, never guessed. */

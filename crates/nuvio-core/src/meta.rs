@@ -4,14 +4,15 @@
 //! `type`, `name`), `background` falls back to `landscapePoster`, people come from the top-level
 //! list (strings or `{name, character, photo}` objects) plus `links` of the matching category,
 //! videos need `id` and `title`/`name`, `description` is the overview fallback, `available`
-//! defaults to true; `trailers` as `MetaDetailsParser.trailers()`. Not ported yet: `app_extras`
-//! (certifications, season posters),
-//! embedded video streams, TMDB id lookup.
+//! defaults to true; `trailers` as `MetaDetailsParser.trailers()`; `app_extras` season posters
+//! (keyed object or array, plus each video's own `seasonPoster`). Not ported yet: embedded video
+//! streams, TMDB id lookup.
 
 use crate::manifest::{array, optional_string, primitive_content, string_list};
 use crate::CoreError;
 use serde::Serialize;
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -142,6 +143,8 @@ pub struct MetaDetails {
     pub website: Option<String>,
     /// `behaviorHints.defaultVideoId`: the video to play for this title (movies with a video id).
     pub default_video_id: Option<String>,
+    /// Addon season artwork by season number (`app_extras.seasonPosters` / `seasonPosterByNumber`).
+    pub season_posters: BTreeMap<i64, String>,
     pub videos: Vec<MetaVideo>,
     pub trailers: Vec<MetaTrailer>,
 }
@@ -211,6 +214,52 @@ fn dedupe(names: impl IntoIterator<Item = String>) -> Vec<String> {
         .collect()
 }
 
+/// `parseKeyedSeasonPosters`: `{"1": "url", "2": "url"}` (season number as key).
+fn parse_keyed_season_posters(value: Option<&Value>) -> BTreeMap<i64, String> {
+    let Some(obj) = value.and_then(Value::as_object) else { return BTreeMap::new() };
+    let mut out = BTreeMap::new();
+    for (key, value) in obj {
+        let Ok(season) = key.trim().parse::<i64>() else { continue };
+        let Some(url) = value.as_str().map(str::trim).filter(|url| !url.is_empty()) else { continue };
+        out.insert(season, url.to_string());
+    }
+    out
+}
+
+/// `MetaDetailsParser.seasonPosters`: keyed maps first, else an array aligned with the seasons
+/// present in the videos (specials season 0 first when the leading slot is the specials poster).
+fn season_posters(extras: Option<&Map<String, Value>>, videos: &[MetaVideo]) -> BTreeMap<i64, String> {
+    let Some(extras) = extras else { return BTreeMap::new() };
+    let keyed = parse_keyed_season_posters(extras.get("seasonPosters"));
+    let keyed = if keyed.is_empty() { parse_keyed_season_posters(extras.get("seasonPosterByNumber")) } else { keyed };
+    if !keyed.is_empty() {
+        return keyed;
+    }
+    let Some(posters) = extras.get("seasonPosters").and_then(Value::as_array) else { return BTreeMap::new() };
+    let mut seasons: Vec<i64> = videos.iter().filter_map(|v| v.season).filter(|s| *s >= 0).collect();
+    seasons.sort_unstable();
+    seasons.dedup();
+    let positive: Vec<i64> = seasons.iter().copied().filter(|s| *s > 0).collect();
+    let slots: Vec<i64> = if seasons.len() == posters.len() {
+        seasons
+    } else if positive.len() == posters.len() {
+        positive
+    } else if !positive.is_empty() && posters.len() == positive.len() + 1 && posters.first().is_some_and(Value::is_null) {
+        std::iter::once(0).chain(positive).collect()
+    } else {
+        (1..=i64::try_from(posters.len()).unwrap_or(0)).collect()
+    };
+    posters
+        .iter()
+        .enumerate()
+        .filter_map(|(index, value)| {
+            let season = *slots.get(index)?;
+            let url = value.as_str()?.trim();
+            (!url.is_empty()).then(|| (season, url.to_string()))
+        })
+        .collect()
+}
+
 pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
     let root: Value = serde_json::from_str(payload)?;
     let meta = root
@@ -256,7 +305,7 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
         .get("behaviorHints")
         .and_then(Value::as_object)
         .and_then(|h| non_blank(optional_string(h, "defaultVideoId")));
-    let videos = array(meta, "videos")
+    let videos: Vec<MetaVideo> = array(meta, "videos")
         .iter()
         .filter_map(Value::as_object)
         .filter_map(|v| {
@@ -270,10 +319,11 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
                 season: int_like(v, "season"),
                 episode: int_like(v, "episode"),
                 overview: vs("overview").or_else(|| vs("description")),
-                season_poster: None,
+                season_poster: non_blank(vs("seasonPoster")).or_else(|| non_blank(vs("season_poster_path"))),
             })
         })
         .collect();
+    let season_posters = season_posters(extras, &videos);
 
     Ok(MetaDetails {
         id: required("id")?,
@@ -297,6 +347,7 @@ pub fn parse_meta(payload: &str) -> Result<MetaDetails, CoreError> {
         language: non_blank(s("language")),
         website: non_blank(s("website")),
         default_video_id,
+        season_posters,
         videos,
         trailers: trailers(meta),
     })
@@ -350,6 +401,51 @@ mod tests {
     }
 
     #[test]
+    fn parses_addon_season_posters_like_the_original() {
+        // Keyed object wins; each video's own seasonPoster / season_poster_path is kept too.
+        let keyed = parse_meta(r#"{"meta":{
+            "id":"show","type":"series","name":"Show",
+            "app_extras":{"seasonPosters":{"1":"s1.jpg","3":"s3.jpg"}},
+            "videos":[
+                {"id":"show:1:1","title":"E1","season":1,"episode":1,"seasonPoster":"s1-video.jpg"},
+                {"id":"show:2:1","title":"E2","season":2,"episode":1,"season_poster_path":"s2-video.jpg"}
+            ]}}"#).unwrap();
+        let posters: Vec<_> = keyed.season_posters.iter().map(|(s, u)| (*s, u.as_str())).collect();
+        assert_eq!(posters, vec![(1, "s1.jpg"), (3, "s3.jpg")]);
+        assert_eq!(keyed.videos[0].season_poster.as_deref(), Some("s1-video.jpg"));
+        assert_eq!(keyed.videos[1].season_poster.as_deref(), Some("s2-video.jpg"));
+
+        // Array with a null specials slot does not shift regular seasons.
+        let specials = parse_meta(r#"{"meta":{
+            "id":"show","type":"series","name":"Show",
+            "app_extras":{"seasonPosters":[null,"s1.jpg",null,"s3.jpg"]},
+            "videos":[
+                {"id":"a","title":"E","season":0,"episode":1},
+                {"id":"b","title":"E","season":1,"episode":1},
+                {"id":"c","title":"E","season":2,"episode":1},
+                {"id":"d","title":"E","season":3,"episode":1}
+            ]}}"#).unwrap();
+        let posters: Vec<_> = specials.season_posters.iter().map(|(s, u)| (*s, u.as_str())).collect();
+        assert_eq!(posters, vec![(1, "s1.jpg"), (3, "s3.jpg")]);
+
+        // Without season metadata in the videos, posters fall back to one-based seasons.
+        let fallback = parse_meta(r#"{"meta":{
+            "id":"show","type":"series","name":"Show",
+            "app_extras":{"seasonPosters":[null,"s2.jpg"]},
+            "videos":[{"id":"a","title":"E"}]}}"#).unwrap();
+        let posters: Vec<_> = fallback.season_posters.iter().map(|(s, u)| (*s, u.as_str())).collect();
+        assert_eq!(posters, vec![(2, "s2.jpg")]);
+
+        // A leading null with a video season list is the specials slot (season 0).
+        let specials_slot = parse_meta(r#"{"meta":{
+            "id":"show","type":"series","name":"Show",
+            "app_extras":{"seasonPosters":[null,"s1.jpg"]},
+            "videos":[{"id":"a","title":"E","season":1,"episode":1}]}}"#).unwrap();
+        let posters: Vec<_> = specials_slot.season_posters.iter().map(|(s, u)| (*s, u.as_str())).collect();
+        assert_eq!(posters, vec![(1, "s1.jpg")]);
+    }
+
+    #[test]
     fn parses_movie_extras_like_the_original() {
         let payload = r#"{"meta": {
             "id": "tt9", "type": "movie", "name": "Film", "releaseInfo": "2024", "runtime": "1h 50min",
@@ -370,11 +466,12 @@ mod tests {
     /// Contract with the UI (`web/src/types.ts`): camelCase keys.
     #[test]
     fn serializes_in_camel_case_for_the_ui() {
-        let m = parse_meta(r#"{"meta":{"id":"a","type":"series","name":"S","videos":[{"id":"a:1:1","title":"E","season":1,"episode":1}]}}"#).unwrap();
+        let m = parse_meta(r#"{"meta":{"id":"a","type":"series","name":"S","app_extras":{"seasonPosters":{"1":"s1.jpg"}},"videos":[{"id":"a:1:1","title":"E","season":1,"episode":1}]}}"#).unwrap();
         let json = serde_json::to_value(&m).unwrap();
-        for key in ["contentType", "releaseInfo", "imdbRating", "ageRating", "defaultVideoId", "videos"] {
+        for key in ["contentType", "releaseInfo", "imdbRating", "ageRating", "defaultVideoId", "seasonPosters", "videos"] {
             assert!(json.get(key).is_some(), "missing {key}");
         }
+        assert_eq!(json["seasonPosters"]["1"], "s1.jpg");
         assert!(json.get("content_type").is_none());
     }
 

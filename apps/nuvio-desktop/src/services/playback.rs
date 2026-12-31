@@ -200,7 +200,8 @@ pub fn startup_commands(settings: &PlayerSettings, audio: &[String], font: (Stri
     commands
 }
 
-/// Windows user locale (`Locale.getDefault().toLanguageTag()` of the original on Windows).
+/// User locale (`Locale.getDefault().toLanguageTag()` of the original).
+#[cfg(windows)]
 pub fn device_languages() -> Vec<String> {
     let mut buffer = [0u16; 85];
     // SAFETY: the buffer is LOCALE_NAME_MAX_LENGTH wide, as the API requires.
@@ -209,6 +210,18 @@ pub fn device_languages() -> Vec<String> {
         return Vec::new();
     }
     vec![String::from_utf16_lossy(&buffer[..(len as usize - 1)])]
+}
+
+#[cfg(not(windows))]
+pub fn device_languages() -> Vec<String> {
+    for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+        let Ok(value) = std::env::var(key) else { continue };
+        let tag = value.split('.').next().unwrap_or("").split('@').next().unwrap_or("").replace('_', "-");
+        if !tag.is_empty() && tag != "C" && tag != "POSIX" {
+            return vec![tag];
+        }
+    }
+    vec!["en-US".to_string()]
 }
 
 /// Waits (up to `timeout`) for the tracks of `session`, then selects the preferred ones once.

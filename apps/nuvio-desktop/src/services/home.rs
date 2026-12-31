@@ -27,10 +27,20 @@ pub struct HomeRow {
 }
 
 /// Local date `YYYY-MM-DD` (`CurrentDateProvider.todayIsoDate`).
+#[cfg(windows)]
 pub fn today_iso() -> String {
     // SAFETY: plain Win32 call without arguments.
     let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     format!("{:04}-{:02}-{:02}", t.wYear, t.wMonth, t.wDay)
+}
+
+#[cfg(not(windows))]
+pub fn today_iso() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as libc::time_t).unwrap_or(0);
+    let mut t: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: localtime_r writes into the provided tm and is thread-safe.
+    unsafe { libc::localtime_r(&now, &mut t) };
+    format!("{:04}-{:02}-{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday)
 }
 
 /// `YYYY-MM-DD` at the start of an ISO date/time, if any.

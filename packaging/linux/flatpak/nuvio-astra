@@ -1,0 +1,14 @@
+#!/bin/sh
+# Launcher used inside the Flatpak sandbox.
+export NUVIO_LIBMPV=/app/lib/libmpv.so.2
+# Optional alternate data root (contains the `nuvio-nextgen` folder). Flatpak resets XDG_DATA_HOME
+# before the entry point runs, so tests/demos point the app to an isolated data folder this way.
+if [ -n "${NUVIO_DATA_HOME:-}" ]; then
+  export XDG_DATA_HOME="$NUVIO_DATA_HOME"
+fi
+# The embedded libmpv video needs an X11/XWayland window; most Wayland desktops provide
+# XWayland, and WSLg does too. If there is no X display, keep the native backend.
+if [ -n "${DISPLAY:-}" ]; then
+  export GDK_BACKEND=x11
+fi
+exec /app/bin/nuvio-desktop "$@"

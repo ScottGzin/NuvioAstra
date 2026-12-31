@@ -23,11 +23,13 @@ interface Props {
   profile: ProfileInfo | null;
   /** Opens the profile switcher. */
   onProfile(): void;
+  /** Pointer left the bar (the Home uses it to hide the peeking sidebar again). */
+  onLeave?(): void;
 }
 
-export function Sidebar({ current, onSelect, profile, onProfile }: Props) {
+export function Sidebar({ current, onSelect, profile, onProfile, onLeave }: Props) {
   return (
-    <nav className="sidebar" aria-label={t("Navegação principal")}>
+    <nav className="sidebar" aria-label={t("Navegação principal")} onMouseLeave={onLeave}>
       <div className="brand" title="Nuvio Astra">
         <img className="brand-logo" src="./nuvio-astra-128.png" alt="" draggable={false} />
         <span className="nav-label">Nuvio Astra</span>

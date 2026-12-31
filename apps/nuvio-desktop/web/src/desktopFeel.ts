@@ -5,6 +5,8 @@
 //   image or link is dragged.
 // Text fields, sliders, selects and the player controls keep their normal behavior.
 
+import { hoverPreviewSource } from "./components/HoverPreview";
+
 const DRAG_THRESHOLD = 6;
 
 /** Text fields only (copy/paste menu); sliders, checkboxes and buttons are not. */
@@ -38,11 +40,15 @@ export function installDesktopFeel() {
   let startScroll = 0;
   let dragging = false;
   let pointerId = -1;
-  let snap = "";
 
   document.addEventListener("pointerdown", (e) => {
     if (e.pointerType !== "mouse" || e.button !== 0 || isEditable(e.target as Element)) return;
-    const el = horizontalScroller(e.target as Element);
+    const start = e.target as Element;
+    // A preview floats outside its row, so dragging it scrolls the row of the card it belongs to
+    // (the preview follows the card in HoverPreview's scroll handler). Its own buttons keep clicks.
+    const fromPreview = !!start.closest(".hover-preview");
+    if (fromPreview && start.closest(".hover-preview-actions, button, a")) return;
+    const el = horizontalScroller(fromPreview ? hoverPreviewSource() : start);
     if (!el) return;
     target = el;
     startX = e.clientX;
@@ -57,8 +63,6 @@ export function installDesktopFeel() {
     if (!dragging) {
       if (Math.abs(dx) < DRAG_THRESHOLD) return;
       dragging = true;
-      snap = target.style.scrollSnapType;
-      target.style.scrollSnapType = "none";
       target.style.scrollBehavior = "auto";
       target.classList.add("is-dragging");
       document.body.classList.add("drag-scrolling");
@@ -75,10 +79,7 @@ export function installDesktopFeel() {
     el.classList.remove("is-dragging");
     document.body.classList.remove("drag-scrolling");
     el.style.scrollBehavior = "";
-    // Restore snapping after the drag, so the row settles on a card.
-    requestAnimationFrame(() => {
-      el.style.scrollSnapType = snap;
-    });
+    // The row stays exactly where it was let go (no snapping to a card).
     // The click that follows a drag must not open the card under the pointer.
     const swallow = (c: MouseEvent) => {
       c.preventDefault();

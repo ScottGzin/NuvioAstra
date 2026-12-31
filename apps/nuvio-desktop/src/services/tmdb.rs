@@ -931,7 +931,8 @@ fn apply(mut meta: MetaDetails, e: &Enrichment, episodes: &HashMap<(i64, i64), E
                 v.thumbnail = x.thumbnail.clone().or(v.thumbnail.take());
             }
             if s.use_season_posters {
-                v.season_poster = x.season_poster.clone();
+                // TMDB's season poster wins when it has one; otherwise keep the addon's own poster.
+                v.season_poster = x.season_poster.clone().or(v.season_poster.take());
             }
         }
     }
@@ -1036,6 +1037,7 @@ pub async fn standalone(access: &Access, settings: &TmdbSettings, content_type: 
         language: e.language.clone(),
         website: None,
         default_video_id: None,
+        season_posters: Default::default(),
         videos,
         trailers: e.trailers.clone(),
     };

@@ -8,7 +8,8 @@
 import { memo, useEffect, useRef, useState } from "react";
 import type { CollectionView, FolderView } from "../types";
 import { useInView } from "./useInView";
-import { t } from "../i18n";
+import { atmoFromFolder, type HomeHover } from "../homeAtmo";
+import { dominantColor, queueColor } from "../dominantColor";
 
 const VIDEO = /\.(mp4|webm|m4v|mov)(\?|#|$)/i;
 
@@ -134,24 +135,33 @@ export function FolderCover({ folder, active }: { folder: FolderView; active: bo
   );
 }
 
-const FolderCard = memo(function FolderCard({ folder, onOpen }: { folder: FolderView; onOpen(folder: FolderView): void }) {
+const FolderCard = memo(function FolderCard({ folder, onOpen, onAtmo }: { folder: FolderView; onOpen(folder: FolderView): void; onAtmo?: (on: boolean) => void }) {
   const [active, setActive] = useState(false);
+  const [ring, setRing] = useState<string | null>(null);
   const open = () => {
     // Home is hidden under the folder, so the pointer never "leaves" the card.
     setActive(false);
+    onAtmo?.(false);
     onOpen(folder);
   };
   return (
     <div className={`card-wrap ${folder.shape}`}>
       <button
         className={`card folder-card ${folder.shape}`}
+        style={ring ? ({ "--ring": ring } as React.CSSProperties) : undefined}
         onClick={open}
         onPointerEnter={() => {
           const animated = animatedOf(folder);
           if (animated) preloadCovers([animated], true);
           setActive(true);
+          onAtmo?.(true);
+          const still = folder.stillImage ?? (folder.image && !VIDEO.test(folder.image) ? folder.image : null);
+          if (still) void dominantColor(still).then((c) => { if (c) setRing(c); });
         }}
-        onPointerLeave={() => setActive(false)}
+        onPointerLeave={() => {
+          setActive(false);
+          onAtmo?.(false);
+        }}
         onFocus={(e) => e.currentTarget.matches(":focus-visible") && setActive(true)}
         onBlur={() => setActive(false)}
         title={folder.title}
@@ -170,26 +180,37 @@ interface Props {
   title: string;
   collection: CollectionView;
   onOpenFolder(collection: CollectionView, folder: FolderView): void;
+  /** Home: resting the mouse 1 s on a folder shows its still cover as the full-screen backdrop. */
+  homeHover?: HomeHover;
 }
 
-export function CollectionRow({ title, collection, onOpenFolder }: Props) {
-  const track = useRef<HTMLDivElement>(null);
+export function CollectionRow({ title, collection, onOpenFolder, homeHover }: Props) {
   const [sectionRef, near] = useInView<HTMLElement>("600px");
   useEffect(() => {
-    if (near) preloadCovers(collection.folders.map(animatedOf).filter((u): u is string => !!u));
+    if (!near) return;
+    preloadCovers(collection.folders.map(animatedOf).filter((u): u is string => !!u));
+    for (const folder of collection.folders) {
+      const still = folder.stillImage ?? (folder.image && !VIDEO.test(folder.image) ? folder.image : null);
+      if (still) queueColor(still);
+    }
   }, [near, collection]);
-  const scrollBy = (dir: number) => track.current?.scrollBy({ left: dir * track.current.clientWidth * 0.85, behavior: "smooth" });
   return (
     <section className="row-section collection-row" data-collection={collection.id} ref={sectionRef}>
       <header className="row-header">
         <h2>{title}</h2>
-        <span className="spacer" />
-        <button className="icon-btn" aria-label={t("Anterior")} onClick={() => scrollBy(-1)}>‹</button>
-        <button className="icon-btn" aria-label={t("Próximo")} onClick={() => scrollBy(1)}>›</button>
       </header>
-      <div className="row-track" ref={track}>
+      <div className="row-track">
         {collection.folders.map((folder) => (
-          <FolderCard key={folder.id} folder={folder} onOpen={(f) => onOpenFolder(collection, f)} />
+          <FolderCard
+            key={folder.id}
+            folder={folder}
+            onOpen={(f) => onOpenFolder(collection, f)}
+            onAtmo={(on) => {
+              const atmo = atmoFromFolder(collection, folder, () => onOpenFolder(collection, folder));
+              if (on) homeHover?.enter(atmo);
+              else homeHover?.leave(atmo);
+            }}
+          />
         ))}
       </div>
     </section>

@@ -198,6 +198,27 @@ export function App() {
   const full = player.session?.view === "full";
   const profile = profiles?.profiles.find((p) => p.index === profiles.active) ?? null;
   const dataKey = `${profileEpoch}-${addonsEpoch}`;
+  // Home without overlays: the sidebar hides there and peeks from the inline-start edge.
+  const homeActive = tab === "home" && top === null && folder === null;
+  const [sidebarPeek, setSidebarPeek] = useState(false);
+  useEffect(() => {
+    if (!homeActive) {
+      setSidebarPeek(false);
+      return;
+    }
+    const EDGE = 14;
+    const PEEK_UNTIL = 220; // the open sidebar width (past it, the pointer is outside it)
+    const onMove = (e: MouseEvent) => {
+      const rtl = document.documentElement.dir === "rtl";
+      const fromEdge = rtl ? window.innerWidth - e.clientX : e.clientX;
+      // Decided by the pointer position itself: a fast move from the edge past the sidebar must
+      // not leave it stuck open (the sliding panel may never have been under the pointer).
+      if (fromEdge <= EDGE) setSidebarPeek(true);
+      else if (fromEdge > PEEK_UNTIL) setSidebarPeek(false);
+    };
+    window.addEventListener("mousemove", onMove);
+    return () => window.removeEventListener("mousemove", onMove);
+  }, [homeActive]);
 
   // Nothing of the profile is drawn before it is known to be open.
   const starting = (!profiles && !profilesFailed) || welcome === "unknown" || (welcome === "waiting" && !profiles?.locked && !profilesFailed);
@@ -231,8 +252,8 @@ export function App() {
 
   return (
     <>
-      <div className={`shell ${full ? "behind-player" : ""} ${tab === "settings" && top === null ? "on-settings" : ""} ${tab === "tv" && top === null ? "on-livetv" : ""} ${tab === "library" && top === null ? "on-library" : ""} ${tab === "search" && top === null ? "on-search" : ""} ${tab === "home" && top === null && folder === null ? "on-home" : ""}`} aria-hidden={full}>
-        <Sidebar current={tab} onSelect={select} profile={profile} onProfile={() => setMenu((m) => !m)} />
+      <div className={`shell ${full ? "behind-player" : ""} ${tab === "settings" && top === null ? "on-settings" : ""} ${tab === "tv" && top === null ? "on-livetv" : ""} ${tab === "library" && top === null ? "on-library" : ""} ${tab === "search" && top === null ? "on-search" : ""} ${homeActive ? "on-home" : ""} ${homeActive && sidebarPeek ? "sidebar-peek" : ""}`} aria-hidden={full}>
+        <Sidebar current={tab} onSelect={select} profile={profile} onProfile={() => setMenu((m) => !m)} onLeave={() => { if (homeActive) setSidebarPeek(false); }} />
         {menu && profiles && (
           <ProfileMenu view={profiles} busy={switching !== null} onSwitch={(i) => void switchProfile(i)} onManage={() => { setMenu(false); setManage(true); }} onClose={() => setMenu(false)} />
         )}
@@ -252,7 +273,7 @@ export function App() {
           {bootError && <div className="banner error">{t("Não foi possível ler os dados do Nuvio Astra:")} {bootError}</div>}
           {openError && <div className="banner error" role="alert">{openError}</div>}
           {/* Addons that did not respond are shown in Settings → Conteúdo → Addons, not over the app. */}
-          <div className="screen" hidden={top !== null || folder !== null || tab !== "home"}>
+          <div className="screen home-screen" hidden={top !== null || folder !== null || tab !== "home"}>
             <Home key={dataKey} onOpen={open} onResume={resume} onOpenEntry={openEntry} onOpenFolder={(collection, f) => setFolder({ collection, folder: f })} />
           </div>
           {folder && tab === "home" && (

@@ -140,24 +140,34 @@ body.playing .screen-fill { background: transparent; }
 /* The extra padding (taken back by the negative margin) leaves room for the lifted, scaled card and
    its outline: a scrolling track clips everything outside its padding box. */
 .row-track {
-  display: flex; gap: 14px; overflow-x: auto; padding: 20px 32px 14px 16px; margin: -16px 0 0 -14px; scroll-snap-type: x proximity;
+  display: flex; gap: 14px; overflow-x: auto; padding: 20px 32px 14px 16px; margin: -16px 0 0 -14px;
   scroll-padding-left: 16px; scrollbar-width: none;
 }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 16px; padding: 4px 32px 14px 2px; }
 
 .card {
   flex: none; width: 150px; border: 0; padding: 0; background: none; text-align: left; cursor: pointer;
-  scroll-snap-align: start; animation: fade-in .25s var(--ease);
+  animation: fade-in .25s var(--ease);
 }
 .card.landscape { width: 270px; }
 .card.square { width: 170px; }
 .card-art {
   aspect-ratio: 2 / 3; border-radius: var(--radius); overflow: hidden; background: var(--surface);
-  transition: transform .2s var(--ease), box-shadow .2s var(--ease);
+  transition: transform .2s var(--ease), box-shadow .28s var(--ease);
 }
 .card.landscape .card-art { aspect-ratio: 16 / 9; }
 .card.square .card-art { aspect-ratio: 1; }
-.card:hover .card-art, .card:focus-visible .card-art { transform: translateY(-4px) scale(1.03); box-shadow: 0 10px 24px rgba(0,0,0,.45), 0 0 0 2px var(--accent); }
+/* Hover ring: the colour comes from the artwork (--ring, dominant colour of the title); a soft
+   breathing glow keeps the outline from being a flat, hard line. */
+@keyframes ring-breathe {
+  from { box-shadow: 0 10px 24px rgba(0, 0, 0, .45), 0 0 0 2px var(--ring, var(--accent)), 0 0 10px 0 color-mix(in srgb, var(--ring, var(--accent)) 50%, transparent); }
+  to { box-shadow: 0 12px 26px rgba(0, 0, 0, .5), 0 0 0 2px var(--ring, var(--accent)), 0 0 24px 2px color-mix(in srgb, var(--ring, var(--accent)) 72%, transparent); }
+}
+.card:hover .card-art, .card:focus-visible .card-art {
+  transform: translateY(-4px) scale(1.03);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, .45), 0 0 0 2px var(--ring, var(--accent)), 0 0 18px 0 color-mix(in srgb, var(--ring, var(--accent)) 60%, transparent);
+  animation: ring-breathe 2.2s ease-in-out infinite alternate;
+}
 .card-art img { width: 100%; height: 100%; object-fit: cover; }
 .card-fallback { display: grid; place-items: center; height: 100%; padding: 10px; text-align: center; color: var(--muted); }
 .card-title { margin-top: 8px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -451,7 +461,7 @@ button.ghost:hover { background: var(--surface); }
 .icon-btn:disabled { opacity: .3; cursor: default; }
 
 /* ---------- Library: favorites, Continue watching, history ---------- */
-.card-wrap { position: relative; flex: none; scroll-snap-align: start; }
+.card-wrap { position: relative; flex: none; }
 .fav-btn {
   border: 0; cursor: pointer; color: #fff; display: inline-flex; align-items: center; justify-content: center; gap: 6px;
   transition: opacity .15s, transform .15s var(--ease), background .15s, color .15s;
@@ -480,14 +490,18 @@ button.ghost:hover { background: var(--surface); }
 .episode-thumb { position: relative; }
 .episode-progress { color: #c9ccd4; }
 
-.cw-wrap { position: relative; flex: none; width: 300px; scroll-snap-align: start; }
+.cw-wrap { position: relative; flex: none; width: 300px; }
 .cw-card { width: 100%; border: 0; padding: 0; background: none; text-align: left; cursor: pointer; animation: fade-in .25s var(--ease); }
 .cw-art {
   position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius); overflow: hidden; background: var(--surface);
   transition: transform .2s var(--ease), box-shadow .2s var(--ease);
 }
 .cw-art img { width: 100%; height: 100%; object-fit: cover; }
-.cw-card:hover .cw-art, .cw-card:focus-visible .cw-art { transform: translateY(-3px); box-shadow: 0 10px 24px rgba(0,0,0,.45), 0 0 0 2px var(--accent); }
+.cw-card:hover .cw-art, .cw-card:focus-visible .cw-art {
+  transform: translateY(-3px);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, .45), 0 0 0 2px var(--ring, var(--accent)), 0 0 18px 0 color-mix(in srgb, var(--ring, var(--accent)) 60%, transparent);
+  animation: ring-breathe 2.2s ease-in-out infinite alternate;
+}
 .cw-play {
   position: absolute; inset: 0; display: grid; place-items: center; font-size: 30px; color: #fff; opacity: 0;
   background: rgba(0, 0, 0, .35); transition: opacity .15s;
@@ -995,7 +1009,10 @@ html[dir="rtl"] .hero-full.dragging.drag-right .hero-slide.hero-next .hero-shade
 .folder-art .folder-still.covered { visibility: hidden; }
 .folder-fallback { position: absolute; inset: 0; display: grid; place-items: center; font-size: 34px; font-weight: 600; color: var(--muted); }
 .folder-card .card-art { overflow: hidden; }
-.folder-card:hover .card-art, .folder-card:focus-visible .card-art { outline: 2px solid rgba(47,231,242,.7); outline-offset: 2px; }
+.folder-card:hover .card-art, .folder-card:focus-visible .card-art {
+  outline: 2px solid var(--ring, rgba(47, 231, 242, .7)); outline-offset: 2px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, .45), 0 0 20px 0 color-mix(in srgb, var(--ring, rgba(47, 231, 242, .7)) 55%, transparent);
+}
 
 /* ---------- Collection folder screen ---------- */
 .folder-screen { padding-bottom: 32px; }
@@ -1523,9 +1540,12 @@ html[dir="rtl"] .pc-popover { right: auto; left: -10px; }
 .cw-style-poster .cw-art { aspect-ratio: 2 / 3; }
 /* Hover preview */
 .hover-preview {
-  position: fixed; z-index: 80; border-radius: 14px; overflow: hidden; background: var(--panel); border: 1px solid rgba(255, 255, 255, .1);
-  box-shadow: 0 22px 60px rgba(0, 0, 0, .7); cursor: pointer; animation: hp-grow .24s var(--ease) both;
+  position: fixed; z-index: 80; border-radius: 14px; overflow: hidden; background: var(--panel);
+  border: 2px solid var(--hp-ring, rgba(255, 255, 255, .12));
+  transition: border-color .35s var(--ease), box-shadow .35s var(--ease);
+  box-shadow: 0 22px 60px rgba(0, 0, 0, .7), 0 0 0 1px color-mix(in srgb, var(--hp-ring, transparent) 55%, transparent), 0 0 30px -4px color-mix(in srgb, var(--hp-ring, transparent) 60%, transparent); cursor: grab; user-select: none; animation: hp-grow .24s var(--ease) both;
 }
+body.drag-scrolling .hover-preview { cursor: grabbing; }
 /* Grows out of the card (its width → the landscape width); the text arrives right after. */
 @keyframes hp-grow { from { transform: scaleX(var(--hp-from, .5)) scaleY(.92); opacity: .35; } to { transform: none; opacity: 1; } }
 /* Closing: the same movement backwards, back into the card. */
@@ -2797,3 +2817,437 @@ html[dir="rtl"] .shell.on-settings {
     linear-gradient(180deg, #10141f 0%, #0e1018 50%, #0f1321 100%);
 }
 .shell.on-home .sidebar:not(:hover) { background: transparent; box-shadow: none; }
+
+/* ---------- Home cinema: fixed full-screen backdrop, fixed hero layer, paged rows window ------- */
+/* Layout: .home fills the screen; the backdrop is fixed behind everything (z -1); the rows scroll
+   inside .home-window, which starts at --home-anchor (52% of the Home height, set by homePager.ts);
+   the hero layer sits above the top (anchor) area. Page 0 shows only the hero: .home-rows starts
+   with a full-window lead-in (--home-lead), so the first wheel step brings the rows up. */
+.shell.on-home { padding-inline-start: 0; background: transparent; }
+.shell.on-home .content { background: transparent; }
+.shell.on-home .content > *:not(.screen) { position: relative; z-index: 2; }
+.shell.on-home .screen.home-screen {
+  background: transparent; animation: none; overflow: hidden; display: flex; flex-direction: column;
+}
+.home-screen .home {
+  position: relative; flex: 1; min-height: 0; height: auto; padding-bottom: 0; overflow: hidden; background: none;
+}
+.home-backdrop {
+  position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none;
+  background:
+    radial-gradient(620px 420px at 0 0, rgba(47, 231, 242, .085), transparent 70%),
+    radial-gradient(640px 460px at 0 100%, rgba(47, 109, 192, .12), transparent 72%),
+    linear-gradient(180deg, #10141f 0%, #0e1018 50%, #0f1321 100%);
+}
+.home-backdrop-art { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: center 28%; user-select: none; }
+.home-backdrop-art.cur { z-index: 2; animation: home-backdrop-in .65s var(--ease) both; }
+.home-backdrop-art.cur.instant { animation: none; opacity: 1; }
+@keyframes home-backdrop-in { from { opacity: 0; } to { opacity: 1; } }
+.home-backdrop-art.ambient { z-index: 1; }
+.home-backdrop-art.prev { z-index: 0; }
+.home-backdrop-art.neighbor { z-index: 3; opacity: 0; }
+/* Hero drag preview (CSS variables set on .home by HeroCarousel; no re-render per move). */
+.home.dragging .home-backdrop-art.cur { opacity: calc(1 - var(--hero-t, 0) * .65) !important; }
+.home.dragging.drag-next .home-backdrop-art.neighbor.next,
+.home.dragging.drag-prev .home-backdrop-art.neighbor.prev { opacity: var(--hero-t, 0) !important; }
+/* Small / non-wide artwork (folder covers, portrait or square images): contained in the centre
+   over a blurred copy of itself, so it stays clear instead of showing stretched pixels. */
+.home-backdrop-art.contain { object-fit: contain; object-position: center; }
+.home-backdrop-art.ambient {
+  object-fit: cover; filter: blur(30px) saturate(1.25) brightness(.72); transform: scale(1.18);
+  animation: home-backdrop-in .65s var(--ease) both;
+}
+/* Explicitly blurred atmosphere (the Continue watching cards still blur unwatched episodes by
+   setting, but their hover atmosphere now shows the title's official backdrop). */
+.home-backdrop.blurred .home-backdrop-art { filter: blur(26px) brightness(.68); transform: scale(1.1); }
+.home-backdrop.blurred .home-backdrop-art.ambient { filter: blur(34px) saturate(1.2) brightness(.62); transform: scale(1.2); }
+.home-backdrop-shade {
+  position: absolute; inset: 0;
+  background:
+    linear-gradient(90deg, rgba(6, 9, 15, .84) 0%, rgba(6, 9, 15, .5) 32%, rgba(6, 9, 15, .1) 60%, transparent 100%),
+    /* Bottom vignette: bright artwork must never wash out the white row titles. */
+    linear-gradient(0deg, rgba(5, 7, 11, .95) 0%, rgba(5, 7, 11, .86) 14%, rgba(5, 7, 11, .62) 30%, rgba(5, 7, 11, .3) 46%, transparent 62%),
+    linear-gradient(180deg, rgba(8, 10, 16, .4) 0%, transparent 20%);
+}
+html[dir="rtl"] .home-backdrop-shade {
+  background:
+    linear-gradient(270deg, rgba(6, 9, 15, .84) 0%, rgba(6, 9, 15, .5) 32%, rgba(6, 9, 15, .1) 60%, transparent 100%),
+    linear-gradient(0deg, rgba(5, 7, 11, .95) 0%, rgba(5, 7, 11, .86) 14%, rgba(5, 7, 11, .62) 30%, rgba(5, 7, 11, .3) 46%, transparent 62%),
+    linear-gradient(180deg, rgba(8, 10, 16, .4) 0%, transparent 20%);
+}
+/* Row titles and card labels over the artwork: a soft shadow keeps them readable on bright scenes. */
+.home .row-header h2 { text-shadow: 0 1px 8px rgba(0, 0, 0, .75); }
+.home .row-header .muted { text-shadow: 0 1px 6px rgba(0, 0, 0, .8); }
+.home .card-title, .home .card-sub { text-shadow: 0 1px 4px rgba(0, 0, 0, .65); }
+.home-hero { position: absolute; top: 0; inset-inline: 0; height: var(--home-anchor, 52vh); z-index: 2; pointer-events: auto; }
+/* Hero-only first page: the hero layer covers the whole screen (drag and click anywhere). */
+.home.hero-only .home-hero { height: auto; bottom: 0; }
+.hero.hero-layer {
+  position: absolute; inset: 0; height: auto; min-height: 0; overflow: visible; background: none;
+  animation: none; pointer-events: auto;
+}
+.hero-layer.clickable { cursor: pointer; }
+/* The info block sits on the left, vertically centred: in the middle of the hero area once the
+   rows are up, and in the middle of the whole screen on the hero-only first page (smooth move
+   between the two, driven by .home.hero-only from the scroll position). */
+.hero-info {
+  position: fixed; inset-inline-start: 56px; top: calc(var(--home-anchor, 52vh) / 2);
+  transform: translateY(-50%); transition: top .55s var(--ease);
+  width: min(680px, 54vw); max-height: calc(var(--home-anchor, 52vh) - 28px); overflow: hidden;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
+  animation: hero-info-in .4s var(--ease) both; outline: none; user-select: none; cursor: default;
+}
+.home.hero-only .hero-info { top: 50%; max-height: calc(100vh - 96px); }
+.home.hero-clickable .home-window, .home.hero-clickable .home-rows { cursor: pointer; }
+.hero-info.clickable { cursor: pointer; }
+.hero-info:focus-visible { border-radius: 10px; box-shadow: 0 0 0 2px rgba(47, 231, 242, .65); }
+.hero-info h1 {
+  margin: 0; font-size: clamp(34px, 3.6vw, 54px); line-height: 1.04; font-weight: 800; letter-spacing: -.01em;
+  color: #fff; text-shadow: 0 2px 18px rgba(0, 0, 0, .55); overflow-wrap: anywhere;
+}
+.hero-info .hero-logo {
+  max-width: min(460px, 42vw); max-height: clamp(64px, 14vh, 132px); object-fit: contain; object-position: left center;
+  filter: drop-shadow(0 4px 16px rgba(0, 0, 0, .5));
+}
+html[dir="rtl"] .hero-info .hero-logo { object-position: right center; }
+.hero-info .meta-line { color: #eef3fa; font-size: 14.5px; font-weight: 600; text-shadow: 0 1px 8px rgba(0, 0, 0, .65); }
+.hero-info .hero-desc { margin: 0; max-width: 600px; color: #e2e8f1; font-size: 15px; line-height: 1.45; text-shadow: 0 1px 8px rgba(0, 0, 0, .7); }
+.hero-layer.dragging .hero-info, .home.dragging .hero-info:not(.ghost) {
+  animation: none; transition: none;
+  transform: translateY(-50%) translateX(calc(var(--hero-s, -1) * var(--hero-t, 0) * 240px));
+}
+.home.dragging .hero-info:not(.ghost) { opacity: calc(1 - var(--hero-t, 0) * 1.7); }
+.hero-info.ghost { pointer-events: none; animation: none; opacity: 0; }
+.home.dragging .hero-info.ghost {
+  animation: none; transition: none;
+  transform: translateY(-50%) translateX(calc(var(--hero-s, -1) * (var(--hero-t, 0) - 1) * 240px));
+}
+.home.dragging.drag-next .hero-info.ghost.next,
+.home.dragging.drag-prev .hero-info.ghost.prev { opacity: calc(var(--hero-t, 0) * 1.6 - .25); }
+.home.dragging.drag-next .hero-info.ghost.prev,
+.home.dragging.drag-prev .hero-info.ghost.next { opacity: 0; }
+/* Entrance motion only slides a few pixels: the info never fades from transparent, so switching
+   slides (auto-advance or the end of a drag) can never blink the title. */
+@keyframes hero-info-in { from { translate: 0 8px; } to { translate: 0 0; } }
+/* Ratings row of the hero info, like the original's featured title: outlined age/status pills,
+   then the MDBList ratings as small coloured marks with their values. */
+.hero-ratings { display: flex; flex-wrap: nowrap; align-items: center; gap: 7px; min-height: 22px; max-width: 100%; overflow: hidden; white-space: nowrap; }
+.hero-badge {
+  display: inline-flex; align-items: center; height: 21px; padding: 0 7px; border-radius: 4px; flex: none;
+  border: 1px solid rgba(255, 255, 255, .5); background: rgba(8, 10, 16, .35); color: #f4f7fb;
+  font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap;
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+.hero-ratings-sep { width: 4px; height: 4px; flex: none; border-radius: 50%; background: rgba(255, 255, 255, .55); margin: 0 1px; }
+.hero-rate { display: inline-flex; align-items: center; gap: 5px; flex: none; font-size: 13px; font-weight: 700; color: #fff; white-space: nowrap; }
+/* Real marks of each service (RatingLogos.tsx): logo + coloured value. */
+.hero-rate-logo { height: 19px; width: auto; display: block; flex: none; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .5)); }
+.hero-rate-logo.tmdb { height: 18px; width: auto; }
+.hero-rate-logo.imdb { height: 15px; width: auto; }
+.hero-rate-logo.mal { height: 17px; width: auto; }
+.hero-rate-logo.audience { height: 20px; width: auto; }
+.hero-rate-val { font-size: 13px; font-weight: 700; color: #fff; text-shadow: 0 1px 6px rgba(0, 0, 0, .65); white-space: nowrap; }
+.hero-rate-imdb .hero-rate-val { color: #f5c518; }
+.hero-rate-tomatoes .hero-rate-val { color: #ff7a5c; }
+.hero-rate-audience .hero-rate-val { color: #ffb37a; }
+.hero-rate-metacritic .hero-rate-val { color: #8ee05c; }
+.hero-rate-letterboxd .hero-rate-val { color: #7fd3ff; }
+.hero-rate.certified .hero-rate-val::after { content: " ✓"; color: #ffc94d; font-size: 11px; }
+/* Rows window: the top --home-inset is a soft fade instead of a hard cut. Rows are separated by
+   --home-gap and the active row is aligned at --home-inset: the previous row ends at
+   (inset - gap), where the mask is still fully transparent, so no sliver of it stays visible at
+   rest; while scrolling, a row leaving upwards dissolves across the fade (inset - gap .. inset). */
+.home-window {
+  --home-inset: 44px;
+  --home-gap: 28px;
+  position: absolute; inset-inline: 0; top: var(--home-anchor, 52vh); bottom: 0; z-index: 1;
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, transparent calc(var(--home-inset) - var(--home-gap)), #000 var(--home-inset));
+  mask-image: linear-gradient(to bottom, transparent 0, transparent calc(var(--home-inset) - var(--home-gap)), #000 var(--home-inset));
+}
+.home-window::-webkit-scrollbar { display: none; }
+.home-rows {
+  padding-top: var(--home-lead, calc(100vh - var(--home-anchor, 52vh)));
+  padding-bottom: calc(100vh - var(--home-anchor, 52vh));
+}
+.home-window .row-section { margin-top: var(--home-gap); padding-top: 8px; }
+.hero-info:focus-visible { outline: none; }
+
+/* Sidebar hidden on the Home: slides in when the pointer reaches the inline-start edge (the App
+   adds .sidebar-peek) or when keyboard focus enters it. Other tabs keep the normal sidebar.
+   The open sidebar has no hard edge: it is wider (220 px) and its inline-end side is masked, so
+   the panel dissolves into the Home backdrop. */
+.shell.on-home .sidebar {
+  transform: translateX(-105%);
+  transition: width .22s var(--ease), transform .22s var(--ease), background .22s var(--ease);
+  -webkit-mask-image: linear-gradient(90deg, #000 0%, #000 80%, transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0%, #000 80%, transparent 100%);
+}
+html[dir="rtl"] .shell.on-home .sidebar {
+  transform: translateX(105%);
+  -webkit-mask-image: linear-gradient(270deg, #000 0%, #000 80%, transparent 100%);
+  mask-image: linear-gradient(270deg, #000 0%, #000 80%, transparent 100%);
+}
+/* Revealed by the edge peek or by keyboard focus only (:focus-visible — a button that kept the
+   focus after a mouse click must not hold the sidebar open when coming back to Home). The inner
+   content stays inside the opaque 80% of the mask (no pill/label fading at the edge). */
+.shell.on-home.sidebar-peek .sidebar,
+.shell.on-home .sidebar:has(:focus-visible) {
+  transform: none; width: 220px; padding-inline-end: 48px; box-shadow: none;
+  background:
+    radial-gradient(120% 38% at 0% 0%, rgba(47, 231, 242, .10), transparent 70%),
+    radial-gradient(120% 34% at 0% 100%, rgba(47, 109, 192, .14), transparent 72%),
+    linear-gradient(180deg, rgba(13, 18, 29, .95) 0%, rgba(11, 13, 20, .92) 50%, rgba(12, 16, 28, .95) 100%);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+}
+.shell.on-home.sidebar-peek .sidebar ul,
+.shell.on-home .sidebar:has(:focus-visible) ul { inset-inline-end: 48px; }
+html[dir="rtl"] .shell.on-home.sidebar-peek .sidebar,
+html[dir="rtl"] .shell.on-home .sidebar:has(:focus-visible) {
+  background:
+    radial-gradient(120% 38% at 100% 0%, rgba(47, 231, 242, .10), transparent 70%),
+    radial-gradient(120% 34% at 100% 100%, rgba(47, 109, 192, .14), transparent 72%),
+    linear-gradient(180deg, rgba(13, 18, 29, .95) 0%, rgba(11, 13, 20, .92) 50%, rgba(12, 16, 28, .95) 100%);
+}
+.shell.on-home.sidebar-peek .sidebar .nav-label,
+.shell.on-home .sidebar:has(:focus-visible) .nav-label { opacity: 1; }
+
+@media (prefers-reduced-motion: reduce) {
+  .home-backdrop-art.cur, .home-backdrop-art.ambient, .hero-info { animation: none; }
+  .hero-info { transition: none; }
+  .hero-dot-fill { animation: none; width: 100%; }
+  .shell.on-home .sidebar { transition: none; }
+}
+
+/* ---------- Frameless window: the minimise / maximise / close buttons fade in when the pointer
+   reaches the top of the window; the rest of the bar drags the window (and double click toggles
+   maximise through Tauri's drag region). ---------- */
+.window-bar {
+  position: fixed; top: 0; inset-inline: 0; height: 34px; z-index: 300;
+  display: flex; justify-content: flex-end; align-items: stretch;
+  opacity: 0; transform: translateY(-6px); pointer-events: none;
+  transition: opacity .18s var(--ease), transform .18s var(--ease);
+  background: linear-gradient(180deg, rgba(8, 10, 16, .7) 0%, rgba(8, 10, 16, .32) 65%, transparent 100%);
+}
+.window-bar.show { opacity: 1; transform: none; pointer-events: auto; }
+.window-drag { flex: 1; min-width: 40px; }
+.window-btn {
+  width: 46px; height: 34px; border: 0; background: none; color: #dfe6f0; cursor: pointer;
+  display: grid; place-items: center; transition: background .12s, color .12s;
+}
+.window-btn svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; }
+.window-btn:hover { background: rgba(255, 255, 255, .12); color: #fff; }
+.window-btn.close:hover { background: #d93b3b; color: #fff; }
+
+/* ---------- Details redesign: hero info like the reference (date · seasons · runtime · age,
+   logo ratings line, genres, synopsis, pill + round actions), tabs and the horizontal
+   seasons/episodes rows, season hover preview, More like this grid and Details tab ---------- */
+.details-body { padding: 22px 44px 56px; }
+.details-main { gap: 26px; }
+.dt-hero { min-height: min(64vh, 590px); align-items: flex-end; padding-top: 24px; }
+.dt-hero .details-info { max-width: 800px; gap: 11px; }
+.dt-hero .details-logo { max-width: 450px; max-height: 148px; }
+.dt-meta { color: #d3d9e4; font-size: 14.5px; gap: 4px 0; }
+.dt-meta .dt-seasons { color: #e1e6ef; }
+.dt-age { border-color: rgba(255, 255, 255, .42); color: #eef1f6; background: rgba(8, 10, 16, .28); }
+.dt-hero .external-ratings {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: 16px; margin: 0; max-width: 100%;
+  overflow: hidden; white-space: nowrap; min-height: 24px;
+}
+.dt-hero .ext-rating {
+  display: inline-flex; flex-direction: row; align-items: center; gap: 6px; flex: none; padding: 0; margin: 0;
+  border: 0; border-radius: 0; background: none; font-size: inherit;
+}
+.dt-hero .ext-rating .hero-rate-logo { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .55)); }
+.dt-hero .ext-value { font-size: 15px; font-weight: 700; line-height: 1; color: #fff; text-shadow: 0 1px 6px rgba(0, 0, 0, .65); }
+.dt-hero .ext-imdb .ext-value { color: #f5c518; }
+.dt-hero .ext-tomatoes .ext-value { color: #ff7a5c; }
+.dt-hero .ext-audience .ext-value { color: #ffb37a; }
+.dt-hero .ext-metacritic .ext-value { color: #8ee05c; }
+.dt-hero .ext-letterboxd .ext-value { color: #7fd3ff; }
+.dt-hero .ext-rating.certified .ext-value::after { content: " ✓"; font-size: 11px; color: #ffc94d; }
+.dt-genres-line { color: #c1c9d7; font-size: 14px; font-weight: 600; letter-spacing: .005em; text-shadow: 0 1px 8px rgba(0, 0, 0, .65); }
+.dt-hero .details-desc { max-width: 720px; font-size: 15px; line-height: 1.56; color: #dce2eb; }
+.dt-desc-wrap { gap: 3px; }
+.dt-actions { gap: 10px; margin-top: 6px; align-items: center; }
+.dt-hero .details-actions > button.primary.dt-play {
+  height: 54px; min-width: 176px; padding: 0 22px 0 9px; border: 0; border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 11px; align-self: flex-start; text-align: left; cursor: pointer;
+  color: #03151b; background: linear-gradient(135deg, #2fe7f2 0%, #36b6f0 58%, #2f8fe0 100%);
+  box-shadow: 0 10px 30px rgba(47, 170, 232, .4), inset 0 1px 0 rgba(255, 255, 255, .38);
+  transition: transform .15s var(--ease), box-shadow .15s, filter .15s;
+}
+.dt-hero .details-actions > button.primary.dt-play:hover { transform: translateY(-1px); filter: brightness(1.04); box-shadow: 0 13px 36px rgba(47, 195, 232, .52); }
+.dt-play-icon {
+  width: 36px; height: 36px; flex: none; border-radius: 50%; display: grid; place-items: center;
+  background: rgba(4, 21, 27, .16); color: #04151b;
+}
+.dt-play-text { display: flex; flex-direction: column; gap: 1px; line-height: 1.12; min-width: 0; }
+.dt-play-text b { font-size: 14.5px; font-weight: 800; white-space: nowrap; }
+.dt-play-text small { font-size: 11.5px; font-weight: 600; opacity: .76; white-space: nowrap; }
+.dt-round, .fav-btn.round {
+  width: 46px; height: 46px; flex: none; padding: 0; border-radius: 50%; display: inline-grid; place-items: center;
+  border: 1px solid rgba(255, 255, 255, .16); background: rgba(255, 255, 255, .08); color: #eaf1fa; cursor: pointer;
+  -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  transition: background .15s, border-color .15s, color .15s, transform .15s var(--ease), box-shadow .15s;
+}
+.dt-round svg, .fav-btn.round svg { display: block; }
+.dt-round:hover:not(:disabled), .fav-btn.round:hover { background: rgba(47, 231, 242, .14); border-color: rgba(47, 231, 242, .55); color: #2fe7f2; transform: translateY(-1px); box-shadow: 0 0 18px rgba(47, 231, 242, .18); }
+.dt-round.on, .fav-btn.round.on { background: rgba(47, 231, 242, .18); border-color: rgba(47, 231, 242, .65); color: #2fe7f2; }
+.dt-round:disabled { opacity: .5; cursor: default; }
+.dt-hero .details-actions > button.dt-round, .dt-hero .details-actions > .fav-btn.round { width: 46px; height: 46px; padding: 0; gap: 0; display: inline-grid; }
+.dt-hero .details-actions .spinner { width: 18px; height: 18px; }
+
+/* Tabs under the hero */
+.dt-tabs-wrap { min-width: 0; }
+.dt-tabs {
+  display: flex; align-items: center; gap: 4px; overflow-x: auto; margin: 0 0 18px; padding: 0;
+  border-bottom: 1px solid rgba(255, 255, 255, .1);
+}
+.dt-tab {
+  position: relative; flex: none; padding: 10px 16px 14px; border: 0; border-radius: 0; background: none; cursor: pointer;
+  color: #98a2b3; font: inherit; font-size: 16px; font-weight: 600; letter-spacing: .01em; white-space: nowrap;
+  transition: color .15s;
+}
+.dt-tab:first-child { padding-inline-start: 0; }
+.dt-tab:hover { color: #e8eef8; }
+.dt-tab.active { color: #fff; }
+.dt-tab.active::after {
+  content: ""; position: absolute; left: 16px; right: 16px; bottom: 0; height: 3px; border-radius: 3px 3px 0 0;
+  background: linear-gradient(90deg, #2fe7f2, #2f9ee8); box-shadow: 0 0 12px rgba(47, 231, 242, .55);
+}
+.dt-tab:first-child.active::after { left: 0; }
+.dt-tab:focus-visible { outline: 2px solid rgba(47, 231, 242, .7); outline-offset: -3px; border-radius: 8px; }
+.dt-tab-panel { min-width: 0; animation: fade-in .2s var(--ease); }
+
+/* Episodes tab: horizontal season strip (preview after 0.5 s) and horizontal episode row */
+.dt-episodes { min-width: 0; }
+.dt-season-bar { display: flex; align-items: center; gap: 16px; min-width: 0; margin-bottom: 10px; }
+.season-tabs-wrap { position: relative; flex: 1; min-width: 0; }
+.dt-episodes .season-tabs {
+  display: flex; flex-wrap: nowrap; gap: 8px; width: auto; max-width: 100%; margin: 0; padding: 4px 2px 8px;
+  overflow-x: auto; overflow-y: hidden; border: 0; border-radius: 0; background: none; scrollbar-width: none; cursor: grab;
+}
+.dt-episodes .season-tabs::-webkit-scrollbar { display: none; }
+.dt-episodes .season-tabs.is-dragging { cursor: grabbing; }
+.season-tab {
+  flex: none; padding: 8px 17px; border: 1px solid rgba(255, 255, 255, .1); border-radius: 999px;
+  background: rgba(255, 255, 255, .055); color: #c0c8d6; font: inherit; font-size: 13.5px; font-weight: 600;
+  white-space: nowrap; cursor: pointer; transition: background .15s, color .15s, border-color .15s, box-shadow .15s;
+}
+.season-tab:hover { color: #fff; background: rgba(255, 255, 255, .1); border-color: rgba(255, 255, 255, .22); }
+.season-tab.active { color: #07141c; background: linear-gradient(135deg, #2fe7f2, #38bdf8); border-color: #2fe7f2; box-shadow: 0 4px 16px rgba(47, 231, 242, .3); }
+.dt-episodes-side { display: flex; align-items: center; gap: 12px; flex: none; margin-inline-start: auto; }
+.dt-episodes-side .muted { color: #9ba6b8; font-size: 12.5px; white-space: nowrap; }
+.dt-episodes .season-watched {
+  margin: 0; padding: 8px 14px; border-radius: 999px; font-size: 12.5px; white-space: nowrap;
+  background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .12); color: #dfe6f1;
+}
+.dt-episodes .season-watched:hover { background: rgba(255, 255, 255, .12); }
+.dt-episodes .season-watched.active { color: #2fe7f2; border-color: rgba(47, 231, 242, .5); background: rgba(47, 231, 242, .1); }
+
+.season-preview {
+  position: fixed; z-index: 110; width: max-content; padding: 0; pointer-events: none; overflow: hidden;
+  border-radius: 12px; background: rgba(10, 14, 22, .96); border: 1px solid rgba(255, 255, 255, .14);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, .62), 0 0 0 1px rgba(47, 231, 242, .12);
+  animation: fade-in .18s var(--ease);
+}
+.season-preview-art {
+  width: 132px; aspect-ratio: 2 / 3; overflow: hidden; background: var(--surface);
+  display: grid; place-items: center; padding: 8px; color: var(--muted); font-size: 12px; font-weight: 700; text-align: center;
+}
+.season-preview.landscape .season-preview-art { width: 230px; aspect-ratio: 16 / 9; padding: 0; }
+.season-preview-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.season-preview-count {
+  position: absolute; right: 7px; bottom: 7px; padding: 2px 7px; border-radius: 999px;
+  font-size: 10.5px; font-weight: 600; letter-spacing: .01em; color: rgba(255, 255, 255, .9);
+  background: rgba(4, 8, 14, .66); border: 1px solid rgba(255, 255, 255, .12);
+  -webkit-backdrop-filter: blur(5px); backdrop-filter: blur(5px);
+}
+
+.episode-num {
+  left: 8px; top: 8px; min-width: 0; height: 22px; padding: 0 8px; border-radius: 6px;
+  font-size: 10.5px; font-weight: 700; letter-spacing: .02em; background: rgba(0, 0, 0, .7);
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+.dt-episodes .episodes {
+  display: flex; flex-direction: row; flex-wrap: nowrap; align-items: stretch; gap: 14px; margin: 0 -2px;
+  padding: 6px 2px 16px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; cursor: grab;
+}
+.dt-episodes .episodes::-webkit-scrollbar { display: none; }
+.dt-episodes .episodes.is-dragging { cursor: grabbing; }
+.dt-episodes .episode-wrap { flex: none; width: 292px; }
+.dt-episodes .episodes-grid .episode-wrap { width: 248px; }
+.dt-episodes .episode {
+  width: 100%; height: 100%; flex-direction: column; align-items: stretch; gap: 8px; padding: 8px;
+  border-radius: 14px; text-align: left; color: inherit; font: inherit; cursor: pointer;
+  background: rgba(255, 255, 255, .045); border: 1px solid rgba(255, 255, 255, .075);
+  transition: transform .18s var(--ease), background .15s, border-color .15s, box-shadow .2s;
+}
+.dt-episodes .episode:hover { background: rgba(255, 255, 255, .08); border-color: rgba(255, 255, 255, .16); transform: translateY(-3px); box-shadow: 0 12px 26px rgba(0, 0, 0, .36); }
+.dt-episodes .episode.active { border-color: rgba(47, 231, 242, .75); background: rgba(47, 231, 242, .08); box-shadow: 0 0 0 1px rgba(47, 231, 242, .2), 0 12px 28px rgba(0, 0, 0, .36); }
+.dt-episodes .episode-thumb { position: relative; width: 100%; aspect-ratio: 16 / 9; border-radius: 10px; background: rgba(255, 255, 255, .05); }
+.dt-episodes .episode-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 2px 4px 6px; }
+.dt-episodes .episode-title { color: #fff; font-size: 14.5px; font-weight: 700; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.episode-meta { color: #8e99ad; font-size: 11.5px; line-height: 1.35; }
+.dt-episodes .episode-overview { margin-top: 1px; color: #aab4c4; font-size: 12.5px; line-height: 1.45; -webkit-line-clamp: 3; }
+.dt-episodes .episodes-grid .episode-overview { display: -webkit-box; -webkit-line-clamp: 2; }
+.dt-episodes .episode-watched { top: 16px; inset-inline-end: 16px; margin: 0; width: 28px; height: 28px; background: rgba(0, 0, 0, .62); }
+.episode-wrap.seen .episode-thumb img { opacity: .72; }
+
+/* Cast tab */
+.dt-cast .cast { gap: 18px; padding: 4px 2px 8px; }
+.dt-cast .person { width: 112px; }
+.dt-cast .person-photo { width: 96px; height: 96px; margin-bottom: 10px; border: 2px solid rgba(255, 255, 255, .08); background: rgba(255, 255, 255, .06); font-size: 30px; color: #aeb6c4; }
+
+/* More like this tab: poster grid with year | genre and rating over the artwork */
+.dt-more { min-width: 0; }
+.dt-more .row-section { margin: 0; padding: 0 0 22px; }
+.dt-more .row-header { padding: 0; }
+.dt-more .row-header h2 { margin: 0 0 10px; font-size: 18px; font-weight: 700; }
+.dt-more .row-track { margin: 0; padding: 12px 4px 10px 0; }
+.mlt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 22px 16px; padding: 4px 2px 8px; }
+.mlt-card { min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.mlt-art {
+  position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--surface);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, .35); transition: transform .2s var(--ease), box-shadow .25s var(--ease);
+}
+.mlt-card:hover .mlt-art, .mlt-card:focus-visible .mlt-art {
+  transform: translateY(-4px) scale(1.02);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, .48), 0 0 0 2px rgba(47, 231, 242, .7), 0 0 20px rgba(47, 231, 242, .2);
+}
+.mlt-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mlt-shade { position: absolute; inset: 0; pointer-events: none; background: linear-gradient(180deg, transparent 46%, rgba(6, 8, 12, .92) 100%); }
+.mlt-meta { position: absolute; left: 9px; right: 9px; bottom: 8px; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 11.5px; font-weight: 700; color: #eef2f8; text-shadow: 0 1px 4px rgba(0, 0, 0, .85); }
+.mlt-meta-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #dbe2ee; }
+.mlt-score { flex: none; color: #fff; }
+.mlt-title { margin-top: 8px; color: #e8edf5; font-size: 13.5px; font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* Details tab: poster, credits and studios in one card */
+.dt-about { margin: 0; }
+.dt-about-card {
+  display: flex; gap: 28px; align-items: flex-start; padding: 22px; border-radius: 18px;
+  background: rgba(255, 255, 255, .035); border: 1px solid rgba(255, 255, 255, .07);
+}
+.dt-about-card .details-poster { width: 170px; flex: none; aspect-ratio: 2 / 3; object-fit: cover; border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5); }
+.dt-about-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 20px; }
+.dt-about .facts { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px 28px; margin: 0; }
+.dt-about .fact dt { font-size: 11.5px; text-transform: uppercase; letter-spacing: .06em; color: #8b95a9; margin-bottom: 3px; }
+.dt-about .fact dd { color: #e6eaf1; line-height: 1.45; }
+.dt-about .production-facts { padding-top: 18px; border-top: 1px solid rgba(255, 255, 255, .07); grid-template-columns: 1fr; gap: 14px; }
+.dt-about .facts:first-child.production-facts { padding-top: 0; border-top: 0; }
+.dt-source { color: #8b95a9; }
+
+@media (max-width: 900px) {
+  .details-body { padding: 18px 20px 40px; }
+  .dt-hero .details-info h1 { font-size: 34px; }
+  .dt-season-bar { flex-wrap: wrap; gap: 8px 12px; }
+  .season-tabs-wrap { flex-basis: 100%; }
+  .dt-episodes .episode-wrap { width: 250px; }
+  .dt-about-card { flex-direction: column; }
+  .mlt-grid { grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dt-tab-panel, .season-preview { animation: none; }
+  .dt-episodes .episode, .mlt-art, .dt-round, .fav-btn.round { transition: none; }
+}

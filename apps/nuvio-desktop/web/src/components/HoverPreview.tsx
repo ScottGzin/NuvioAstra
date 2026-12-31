@@ -17,6 +17,8 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { libraryItemFromPreview, toggleFavorite, useIsFavorite } from "../library";
 import type { MetaPreview } from "../types";
+import { dominantColor } from "../dominantColor";
+import { homePagerActive, homePagerAttachedTo, homePagerWheel } from "../homePager";
 import { t } from "../i18n";
 
 /** "Biblioteca" and "Assistido" for the title of the preview. */
@@ -85,10 +87,20 @@ function PreviewActions({ item }: { item: MetaPreview }) {
 type Box = { width: number; height: number; toRight: boolean; left: number; top: number };
 type Shown = { item: MetaPreview; rect: DOMRect; start: DOMRect; box: Box; el: Element | null; open(): void } | null;
 const listeners = new Set<(s: Shown) => void>();
+// Notified when the preview of an item closes (or is replaced by another item's preview): the
+// Home uses it to cancel a pending 1 s atmosphere timer when the pointer left card and preview.
+const closeListeners = new Set<(item: MetaPreview) => void>();
 let shown: Shown = null;
 
+export function onHoverPreviewClose(cb: (item: MetaPreview) => void): () => void {
+  closeListeners.add(cb);
+  return () => { closeListeners.delete(cb); };
+}
+
 function emit(next: Shown) {
+  const closed = shown && shown.item !== next?.item ? shown.item : null;
   shown = next;
+  if (closed) for (const l of closeListeners) l(closed);
   for (const l of listeners) l(next);
 }
 
@@ -108,10 +120,15 @@ export function hideHoverPreview(id?: string) {
   emit(null);
 }
 
+/** Card artwork whose preview is open; dragging the preview scrolls that card's row. */
+export function hoverPreviewSource(): Element | null {
+  return shown?.el ?? null;
+}
+
 const MIN_WIDTH = 320;
 const MAX_WIDTH = 560;
 const BODY = 150; // room kept for the text under the picture
-const EDGE = 92; // the sidebar (closed) and a margin
+const EDGE = 8; // small margin from the window edge (the sidebar no longer reserves space)
 const CLOSE_MS = 200;
 
 /** The page (or row) that scrolls under a point, ignoring the preview itself. */
@@ -165,6 +182,19 @@ function glideBy(el: HTMLElement, dy: number) {
 export function HoverPreview() {
   // The preview shown, and whether it is closing (kept on screen while it shrinks back).
   const [view, setView] = useState<{ shown: NonNullable<Shown>; closing: boolean } | null>(shown ? { shown, closing: false } : null);
+  // Border colour from the artwork of the title being previewed (app accent colour when unknown).
+  const [ring, setRing] = useState<string | null>(null);
+  const shownKey = view?.shown.item.contentType + "/" + (view?.shown.item.id ?? "");
+  useEffect(() => {
+    const item = view?.shown.item;
+    setRing(null);
+    if (!item) return;
+    const url = item.landscapePoster ?? item.banner ?? item.poster;
+    let alive = true;
+    if (url) void dominantColor(url).then((c) => { if (alive && c) setRing(c); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shownKey]);
   useEffect(() => {
     const setValue = (next: Shown) => setView((v) => (next ? { shown: next, closing: false } : v ? { ...v, closing: true } : null));
     listeners.add(setValue);
@@ -185,7 +215,8 @@ export function HoverPreview() {
       const bottom = box.top + (node?.offsetHeight ?? box.height + BODY);
       const inBox = pointer.x >= box.left && pointer.x <= box.left + box.width && pointer.y >= box.top && pointer.y <= bottom;
       const inCard = pointer.x >= rect.left && pointer.x <= rect.right && pointer.y >= rect.top && pointer.y <= rect.bottom;
-      if (!inBox && !inCard) return emit(null);
+      // While a row is being dragged from the preview, keep it attached to its card.
+      if (!inBox && !inCard && !document.body.classList.contains("drag-scrolling")) return emit(null);
       if (node) {
         node.style.left = `${box.left}px`;
         node.style.top = `${box.top}px`;
@@ -195,7 +226,7 @@ export function HoverPreview() {
     // The mouse is over something else than that card or its preview (a missed mouseleave never
     // leaves it open).
     const moved = (e: MouseEvent) => {
-      if (!shown) return;
+      if (!shown || document.body.classList.contains("drag-scrolling")) return;
       const target = e.target as Element | null;
       if (target?.closest?.(".hover-preview")) return;
       const card = target?.closest?.(".card[data-id]") as HTMLElement | null;
@@ -228,6 +259,11 @@ export function HoverPreview() {
     const page = scrollerAt(e.clientX, e.clientY);
     if (!page) return;
     const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? page.clientHeight : 1;
+    if (homePagerAttachedTo(page) || (page === document.scrollingElement && homePagerActive())) {
+      // Home pages row by row: the preview asks the pager instead of gliding freely.
+      if (!e.ctrlKey && !e.shiftKey && e.deltaY) homePagerWheel(e.deltaY * unit);
+      return;
+    }
     if (e.deltaY) glideBy(page, e.deltaY * unit);
     if (e.deltaX) page.scrollLeft += e.deltaX * unit;
   };
@@ -239,6 +275,7 @@ export function HoverPreview() {
     top,
     width,
     "--hp-from": String(Math.min(1, rect.width / width)),
+    "--hp-ring": ring ?? undefined,
     transformOrigin: toRight ? "left center" : "right center",
   } as React.CSSProperties;
   return (

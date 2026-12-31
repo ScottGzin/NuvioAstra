@@ -17,12 +17,26 @@ use nuvio_store::library::PlaybackItem;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, OpenOptions};
+#[cfg(windows)]
 use std::os::windows::fs::FileExt;
+#[cfg(not(windows))]
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
+
+fn write_at(file: &File, data: &[u8], at: u64) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        file.seek_write(data, at).map(|_| ())
+    }
+    #[cfg(not(windows))]
+    {
+        file.write_all_at(data, at)
+    }
+}
 
 const PART: u64 = 8 << 20;
 const HTTP_CONNECTIONS: usize = 8;
@@ -171,7 +185,10 @@ struct Settings {
 }
 
 fn default_folder() -> PathBuf {
+    #[cfg(windows)]
     let home = std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(windows))]
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
     home.join("Downloads").join("Nuvio Astra")
 }
 
@@ -187,6 +204,7 @@ fn folder(state: &AppState) -> PathBuf {
 }
 
 /// Free bytes on the disk of `path` (its first existing parent).
+#[cfg(windows)]
 fn free_space(path: &Path) -> Option<u64> {
     use windows::core::HSTRING;
     use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -197,7 +215,18 @@ fn free_space(path: &Path) -> Option<u64> {
     Some(free)
 }
 
-/// Windows "choose folder" dialog.
+#[cfg(not(windows))]
+fn free_space(path: &Path) -> Option<u64> {
+    let existing = path.ancestors().find(|p| p.exists())?;
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(existing.as_os_str().as_bytes()).ok()?;
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: valid path and output struct.
+    (unsafe { libc::statvfs(c.as_ptr(), &mut st) } == 0).then_some((st.f_bavail as u64).saturating_mul(st.f_frsize as u64))
+}
+
+/// "Choose folder" dialog.
+#[cfg(windows)]
 fn choose_folder(owner: isize, start: &Path) -> Option<PathBuf> {
     use windows::core::HSTRING;
     use windows::Win32::Foundation::HWND;
@@ -230,6 +259,12 @@ fn choose_folder(owner: isize, start: &Path) -> Option<PathBuf> {
     }
 }
 
+#[cfg(not(windows))]
+fn choose_folder(_owner: isize, start: &Path) -> Option<PathBuf> {
+    // No native dialog on the Linux first pass: keeps the configured folder (or the default).
+    start.is_dir().then(|| start.to_path_buf())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderView {
@@ -245,7 +280,10 @@ pub fn downloads_folder(state: State<'_, AppState>) -> FolderView {
 
 #[tauri::command]
 pub async fn downloads_choose_folder<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, state: State<'_, AppState>) -> Result<FolderView, String> {
+    #[cfg(windows)]
     let owner = window.hwnd().map(|h| h.0 as isize).unwrap_or_default();
+    #[cfg(not(windows))]
+    let owner = crate::window_native_id(&window).unwrap_or_default();
     let start = folder(&state);
     let picked = tauri::async_runtime::spawn_blocking(move || choose_folder(owner, &start)).await.map_err(|e| e.to_string())?;
     if let Some(path) = picked {
@@ -427,7 +465,7 @@ impl Transfer {
             };
             let room = (to + 1 - at) as usize;
             let data = &chunk[..chunk.len().min(room)];
-            file.seek_write(data, at).map_err(|e| Failure::Fatal(format!("Não foi possível gravar o arquivo: {e}")))?;
+            write_at(file, data, at).map_err(|e| Failure::Fatal(format!("Não foi possível gravar o arquivo: {e}")))?;
             at += data.len() as u64;
             already.fetch_add(data.len() as u64, Ordering::SeqCst);
             self.written.fetch_add(data.len() as u64, Ordering::SeqCst);
@@ -444,7 +482,7 @@ impl Transfer {
 
 /// Every part of the file over `connections` connections; returns when all are written.
 async fn ranged(transfer: Arc<Transfer>, part_path: &Path, state_path: &Path, total: u64, connections: usize) -> Result<(), Failure> {
-    let file = Arc::new(OpenOptions::new().create(true).write(true).truncate(false).open(part_path).map_err(|e| Failure::Fatal(e.to_string()))?);
+    let file = Arc::new(OpenOptions::new().create(true).read(true).write(true).truncate(false).open(part_path).map_err(|e| Failure::Fatal(e.to_string()))?);
     let mut progress: Progress = std::fs::read(state_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(|p: &Progress| p.total == total && p.part == PART).unwrap_or(Progress { total, part: PART, done: BTreeMap::new() });
     if file.metadata().map(|m| m.len()).unwrap_or(0) != total {
         file.set_len(total).map_err(|e| Failure::Fatal(format!("Não há espaço para reservar o arquivo: {e}")))?;
@@ -546,7 +584,7 @@ async fn single(transfer: Arc<Transfer>, part_path: &Path) -> Result<(), Failure
                 }
                 match tokio::time::timeout(Duration::from_secs(45), response.chunk()).await {
                     Ok(Ok(Some(chunk))) => {
-                        file.seek_write(&chunk, at).map_err(|e| Failure::Fatal(e.to_string()))?;
+                        write_at(&file, &chunk, at).map_err(|e| Failure::Fatal(e.to_string()))?;
                         at += chunk.len() as u64;
                         transfer.written.store(at, Ordering::SeqCst);
                     }
@@ -906,15 +944,26 @@ pub fn download_remove(app: AppHandle, state: State<'_, AppState>, id: String, d
     Ok(())
 }
 
-/// Shows the file (or the folder) in Windows Explorer.
+/// Shows the file (or the folder) in the system file manager.
 #[tauri::command]
 pub fn download_show(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let item = state.downloads.list().into_iter().find(|i| i.id == id).ok_or("download não encontrado")?;
     let file = item.path().filter(|p| p.exists());
-    let mut command = std::process::Command::new("explorer.exe");
-    match file {
-        Some(path) => command.arg(format!("/select,{}", path.display())),
-        None => command.arg(&item.folder),
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = std::process::Command::new("explorer.exe");
+        match file {
+            Some(path) => command.arg(format!("/select,{}", path.display())),
+            None => command.arg(&item.folder),
+        };
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let target = file.map(|p| p.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(&item.folder))).unwrap_or_else(|| PathBuf::from(&item.folder));
+        let mut command = std::process::Command::new("xdg-open");
+        command.arg(target);
+        command
     };
     command.spawn().map(drop).map_err(|e| e.to_string())
 }

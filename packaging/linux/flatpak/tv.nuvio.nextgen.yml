@@ -1,0 +1,35 @@
+app-id: tv.nuvio.nextgen
+runtime: org.gnome.Platform
+runtime-version: '50'
+sdk: org.gnome.Sdk
+command: nuvio-astra
+
+finish-args:
+  - --share=network
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --socket=pulseaudio
+  - --device=dri
+  - --filesystem=xdg-download
+  - --filesystem=~/.config/nuvio:ro
+  - --talk-name=org.freedesktop.secrets
+
+modules:
+  - name: nuvio-astra
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 nuvio-astra /app/bin/nuvio-astra
+      - install -Dm755 nuvio-desktop /app/bin/nuvio-desktop
+      - mkdir -p /app/lib
+      - cp -a lib/. /app/lib/
+      - install -Dm644 tv.nuvio.nextgen.desktop /app/share/applications/tv.nuvio.nextgen.desktop
+      - install -Dm644 tv.nuvio.nextgen.metainfo.xml /app/share/metainfo/tv.nuvio.nextgen.metainfo.xml
+      - install -Dm644 icon-128.png /app/share/icons/hicolor/128x128/apps/tv.nuvio.nextgen.png
+      - install -Dm644 icon-256.png /app/share/icons/hicolor/256x256/apps/tv.nuvio.nextgen.png
+      - install -Dm644 icon-512.png /app/share/icons/hicolor/512x512/apps/tv.nuvio.nextgen.png
+      - install -Dm644 LICENSE /app/share/licenses/tv.nuvio.nextgen/LICENSE
+      - install -Dm644 THIRD_PARTY_NOTICES.md /app/share/licenses/tv.nuvio.nextgen/THIRD_PARTY_NOTICES.md
+    sources:
+      - type: dir
+        path: payload

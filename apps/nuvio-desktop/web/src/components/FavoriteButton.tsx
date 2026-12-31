@@ -8,8 +8,8 @@ import { t } from "../i18n";
 
 interface Props {
   item: MetaPreview | Omit<LibraryItem, "savedAtEpochMs">;
-  /** `icon`: heart over a card. `pill`: labeled button (Details). */
-  variant?: "icon" | "pill";
+  /** `icon`: heart over a card. `pill`: labeled button. `round`: round icon button (Details hero). */
+  variant?: "icon" | "pill" | "round";
 }
 
 export const FavoriteButton = memo(function FavoriteButton({ item, variant = "icon" }: Props) {
@@ -32,8 +32,16 @@ export const FavoriteButton = memo(function FavoriteButton({ item, variant = "ic
       data-testid="favorite"
       onClick={click}
     >
-      <span aria-hidden>{on ? "♥" : "♡"}</span>
-      {variant === "pill" && <span>{on ? t("Na Biblioteca") : t("Salvar")}</span>}
+      {variant === "round" ? (
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden fill={on ? "currentColor" : "none"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M6.5 4.5h11a1 1 0 0 1 1 1V20l-6.5-4.2L5.5 20V5.5a1 1 0 0 1 1-1Z" />
+        </svg>
+      ) : (
+        <>
+          <span aria-hidden>{on ? "♥" : "♡"}</span>
+          {variant === "pill" && <span>{on ? t("Na Biblioteca") : t("Salvar")}</span>}
+        </>
+      )}
     </button>
   );
 });

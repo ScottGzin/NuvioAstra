@@ -9,7 +9,7 @@ use nuvio_core::client::AddonClient;
 use nuvio_core::manifest::AddonManifest;
 use nuvio_core::stream::{parse_streams, StreamItem};
 use nuvio_core::url::build_resource_url;
-use nuvio_store::{default_legacy_data_dir, LegacyStore};
+use nuvio_store::nextgen::{default_app_dir, AppStore};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -108,14 +108,15 @@ impl StreamCache {
     }
 }
 
-/// Enabled addon manifest URLs of the active (or given) profile, normalized like the original app.
+/// Enabled addon manifest URLs of the active (or given) profile, read from the NextGen store like
+/// the addon management screen does (no dependency on a legacy Nuvio installation).
 fn enabled_addon_urls(profile: Option<i64>) -> Result<Vec<String>, String> {
-    let store = LegacyStore::open(default_legacy_data_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-    let profiles = store.profiles().map_err(|e| e.to_string())?;
-    let index = profile.or(profiles.as_ref().map(|p| p.active_profile_index)).unwrap_or(1);
-    let effective = profiles.as_ref().map_or(index, |p| LegacyStore::effective_addon_profile(p, index));
+    let store = AppStore::open(default_app_dir().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let all = store.profiles().map_err(|e| e.to_string())?;
+    let index = profile.unwrap_or(all.active);
+    let effective = all.addon_profile(index);
     Ok(store
-        .installed_addons(effective)
+        .addons(effective)
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|a| a.enabled)

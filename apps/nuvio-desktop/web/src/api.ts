@@ -181,7 +181,10 @@ export const api = {
   mdblistRatings: (contentType: string, id: string) =>
     cached(ratingsCache, `${contentType}/${id}`, () => invoke<ExternalRating[]>("mdblist_ratings", { contentType, id })),
   /** MDBList settings changed: ratings are asked again. */
-  mdblistChanged: () => ratingsCache.clear(),
+  mdblistChanged: () => {
+    ratingsCache.clear();
+    if (typeof window !== "undefined") window.dispatchEvent(new Event("nuvio:mdblist-changed"));
+  },
   tmdbEntity: (kind: string, id: number) => invoke<TmdbEntityPage>("tmdb_entity", { kind, id }),
   tmdbEntityTitles: (kind: string, id: number, media: string, page: number) => invoke<CatalogPage>("tmdb_entity_titles", { kind, id, media, page }),
   /** `refresh`: asks the addons again ("Recarregar" in the sources panel). */
