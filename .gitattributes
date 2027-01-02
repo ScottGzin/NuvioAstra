@@ -4,3 +4,5 @@
 *.nsi text eol=crlf
 *.ps1 text eol=crlf
 *.glsl linguist-vendored linguist-detectable=false
+# Translation strings are data, not source code; keep them out of GitHub's language bar.
+apps/nuvio-desktop/web/src/i18n.strings.ts -linguist-detectable
